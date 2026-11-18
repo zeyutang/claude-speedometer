@@ -53,7 +53,8 @@ The bolt shows the **last completed** interaction's tok/s. It updates when a tur
 - **Model**: model, plus **reasoning effort** (only when the model supports it) and **Fast mode** (only when it is on).
   A long id is shortened to the name itself, dropping a provider namespace along with the shared `claude-` prefix, so `accounts/fireworks/models/glm-5p3` reads as `glm-5p3`.
   The tab keeps the full id on hover.
-- **Recent** (tab only): the last several interactions, one row each, with local time, workspace folder, session id, model and effort, input tokens, output tokens, and speed (tok/s).
+- **Recent** (tab only): up to the last 200 interactions, one row each, with local time, workspace folder, session id, model and effort, input tokens, output tokens, and speed (tok/s).
+  The table fills the rest of the tab and scrolls within it.
   The input count adds up the whole prompt of every request in the interaction, cache reads and writes included.
   Cells are abbreviated to keep the columns tight: the time drops the year, the workspace shows only its innermost folder, the model id drops a provider namespace along with the shared `claude-` prefix (a long one is also cut short), and the input count is rounded to three significant figures (`4.25M`).
   Hover any of them for the full value.

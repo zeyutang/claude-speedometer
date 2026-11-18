@@ -1,8 +1,13 @@
 import { PricedCost } from "./pricing";
 import { CostWindow } from "./types";
 
+// Built once: toLocaleString builds a formatter on every call, some 10
+// microseconds each, which made fmtInt most of the cost of drawing the Recent
+// table's rows.
+const INT_FORMAT = new Intl.NumberFormat("en-US");
+
 export function fmtInt(n: number): string {
-  return Math.round(n).toLocaleString("en-US");
+  return INT_FORMAT.format(Math.round(n));
 }
 
 // Largest first, so a count takes the biggest unit it reaches.

@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- Tooltips in the stats tab now look and behave like VS Code's own hovers: each appears after `workbench.hover.delay` once the pointer reaches a value, and moving straight on to the next value shows its tooltip at once.
+- Tooltips in the stats tab now look and behave like VS Code's own hovers: each appears after `editor.hover.delay` once the pointer reaches a value, and moving straight on to the next value shows its tooltip at once.
   The tab's refresh, every few seconds while Claude Code is working, no longer dismisses them or keeps them from appearing.
+- The Recent interactions table now fills the rest of the stats tab and scrolls within it, listing up to the last 200 interactions under a header that stays in view.
+  The note below it stays at the bottom of the tab, and once you scroll down, the rows in view stay put as new interactions arrive.
 
 ## 1.8.7
 

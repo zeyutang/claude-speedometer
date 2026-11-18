@@ -17,7 +17,14 @@ import {
   fmtWhen,
   isFastModeOn,
 } from "./format";
-import { CostWindow, CostWindows, Turn, TurnView, viewOf } from "./types";
+import {
+  CostWindow,
+  CostWindows,
+  Turn,
+  TurnView,
+  turnKey,
+  viewOf,
+} from "./types";
 
 /**
  * The stats tab opened by clicking the bolt. Opens in the active editor group,
@@ -33,6 +40,12 @@ const REFRESH_MS = 10_000;
 // ~590px, which at the ~6.5px a lowercase path averages per character holds
 // well past 80.
 const DIR_MAX_LEN = 80;
+
+// Rows the Recent table holds. It scrolls within whatever height the window
+// leaves it, so this only has to fill the tallest window plausibly in use
+// (some 60 rows in one 2,000px tall) with room to scroll back, while keeping
+// each redraw, which carries every row, small.
+const RECENT_ROWS = 200;
 
 export class StatsPanel {
   private panel: vscode.WebviewPanel | undefined;
@@ -73,7 +86,7 @@ export class StatsPanel {
     // Every body carries the hover delay, so a changed one reaches the page
     // with a redraw.
     const config = vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("workbench.hover.delay")) this.redraw(true);
+      if (e.affectsConfiguration("editor.hover.delay")) this.redraw(true);
     });
     this.shown = this.renderBody();
     this.panel.webview.html = wrapHtml(this.shown, newNonce(), hoverDelay());
@@ -128,7 +141,7 @@ export class StatsPanel {
   private renderBody(): string {
     const now = Date.now();
     const latest = this.store.getLatest();
-    const recent = this.store.getRecent(20);
+    const recent = this.store.getRecent(RECENT_ROWS);
     const cost = this.store.getCostWindows(now);
     const prices = this.billing.prices();
     return latest
@@ -177,7 +190,11 @@ export class StatsPanel {
         // count and its split between the cache and the uncached remainder.
         const inputCell = fmtIntCompact(rv.totalInputTokens);
         const inputTip = inputBreakdown(rv);
-        return `<tr>
+        // The key lets the page match each row to the one it already shows,
+        // so rows arriving above leave the rest, and the scroll, in place.
+        // Percent-encoding makes the NUL separators safe in an attribute.
+        const key = encodeURIComponent(turnKey(t));
+        return `<tr data-key="${key}">
           <td${tip(fmtTimestamp(rv.lastMs))}>${fmtTimestampShort(rv.lastMs)}</td>
           <td${workspaceTip}>${escapeHtml(workspaceCell)}</td>
           <td>${escapeHtml(session)}</td>
@@ -261,43 +278,46 @@ export class StatsPanel {
 
       <hr />
       <h3>Recent interactions</h3>
-      <table class="recent">
-        <colgroup>
-          <!-- Width budget, in percent of the table (the body's max width, less
-               ~12px when a scrollbar is present). Every column is its worst-case
-               content plus one shared 12px gutter (the cells' padding-right), so
-               the columns sit as close together as their contents allow and a
-               full row's gaps are even. Worst cases, measured at this table's
-               12px type: the year-less "MM-DD HH:MM:SS" stamp, a 22-character
-               folder name, an 8-char session, a "haiku-4-5 | medium"-shaped
-               model cell, a seven-digit output count ("9,999,999", well past
-               what one interaction reaches), and a speed below 1000
-               ("999.99 tok/s"). The input count, a sum of every request's whole
-               prompt, reaches eight digits, so it is rounded to three
-               significant figures ("28.4M") and shares the output column's
-               width. The two variable-length cells run over on their rare long
-               values, ellipsizing in CSS with the full text on hover: a dated
-               model id ("haiku-4-5-20251001 | medium") and an unusually long
-               folder name. -->
-          <col style="width:15.5%" />
-          <col style="width:23.5%" />
-          <col style="width:11%" />
-          <col style="width:17.75%" />
-          <col style="width:10.75%" />
-          <col style="width:10.75%" />
-          <col style="width:10.75%" />
-        </colgroup>
-        <thead><tr>
-          <th>When (Local)</th>
-          <th>Workspace</th>
-          <th>Session</th>
-          <th>Model | Effort</th>
-          <th class="num">Input</th>
-          <th class="num">Output</th>
-          <th class="num">Speed</th>
-        </tr></thead>
-        <tbody>${recentRows}</tbody>
-      </table>
+      <div class="recent-scroll">
+        <table class="recent">
+          <colgroup>
+            <!-- Width budget, in percent of the table (the body's max width,
+                 less the table's scrollbar where scrollbars take room). Every
+                 column is its worst-case content plus one shared 12px gutter
+                 (the cells' padding-right), so the columns sit as close
+                 together as their contents allow and a full row's gaps are
+                 even. Worst cases, measured at this table's 12px type: the
+                 year-less "MM-DD HH:MM:SS" stamp, a 22-character folder name,
+                 an 8-char session, a "haiku-4-5 | medium"-shaped model cell, a
+                 seven-digit output count ("9,999,999", well past what one
+                 interaction reaches), and a speed below 1000 ("999.99 tok/s").
+                 The input count, a sum of every request's whole prompt,
+                 reaches eight digits, so it is rounded to three significant
+                 figures ("28.4M") and shares the output column's width. The
+                 two variable-length cells run over on their rare long values,
+                 ellipsizing in CSS with the full text on hover: a dated model
+                 id ("haiku-4-5-20251001 | medium") and an unusually long
+                 folder name. -->
+            <col style="width:15.5%" />
+            <col style="width:23.5%" />
+            <col style="width:11%" />
+            <col style="width:17.75%" />
+            <col style="width:10.75%" />
+            <col style="width:10.75%" />
+            <col style="width:10.75%" />
+          </colgroup>
+          <thead><tr>
+            <th>When (Local)</th>
+            <th>Workspace</th>
+            <th>Session</th>
+            <th>Model | Effort</th>
+            <th class="num">Input</th>
+            <th class="num">Output</th>
+            <th class="num">Speed</th>
+          </tr></thead>
+          <tbody>${recentRows}</tbody>
+        </table>
+      </div>
       <p class="muted note">Each row is one prompt's API calls to one model, so
       a helper call on another model, such as the Haiku call that names a
       session, gets its own row. Input adds up the prompt each of those
@@ -432,12 +452,12 @@ function tip(text: string): string {
   return ` data-tip="${t}" aria-description="${t}"`;
 }
 
-/** VS Code's delay before its own hovers appear, which the status bar's uses,
- *  so the page's tooltips keep the same time. */
+/** The editor's delay before its hovers appear, so the tooltips of the tab, an
+ *  editor itself, keep the editor's time. */
 function hoverDelay(): number {
   return vscode.workspace
-    .getConfiguration("workbench.hover")
-    .get<number>("delay", 500);
+    .getConfiguration("editor.hover")
+    .get<number>("delay", 300);
 }
 
 /** A fresh nonce for the page's one script, which the CSP admits by it. */
@@ -448,20 +468,26 @@ function newNonce(): string {
 // The page's one script, which does two things.
 //
 // It patches each body the extension sends into the live page: a node is kept
-// wherever the new markup has one of the same kind at the same position, and
-// only text and attributes that differ are rewritten, so the cell under the
-// pointer stays the same element through a redraw. Only #content is patched,
-// leaving the tooltip, this script, and the body's own attributes (where VS
-// Code stamps its theme and role) as they are.
+// wherever the new markup has one of the same kind at the same position (a
+// table row, wherever it has one with the same key), and only text and
+// attributes that differ are rewritten, so the cell under the pointer stays
+// the same element through a redraw. Only #content is patched, leaving the
+// tooltip, this script, and the body's own attributes (where VS Code stamps
+// its theme and role) as they are. Once the Recent table is scrolled, the rows
+// in view stay where they are as new ones arrive above them.
 //
 // It draws the tooltips itself rather than leaving them to native titles,
 // whose timing on macOS the page cannot control: Chromium restarts the
 // system's tooltip delay whenever the pointer crosses onto another node, the
 // edge of a cell's text included, and by default drops the tooltip while the
 // window is not key. Like VS Code's own hovers, a tooltip here appears the
-// hover delay after the pointer reaches an element with one, however it then
-// moves within it, and at once when reached within INSTANT_MS of the last one
-// hiding, so running down a column reads each value without waiting again.
+// editor's hover delay after the pointer reaches an element with one, however
+// it then moves within it, and, as the workbench's hovers do, at once when
+// reached within INSTANT_MS of the last one hiding, so running down a column
+// reads each value without waiting again.
+// Scrolling the table is not running down it: a scroll that carries a value
+// out from under the pointer hides its tooltip, and the next waits out the
+// delay.
 const PAGE_SCRIPT = `(() => {
   const vscode = acquireVsCodeApi();
   const content = document.getElementById("content");
@@ -471,6 +497,10 @@ const PAGE_SCRIPT = `(() => {
   let target = null;
   let timer = 0;
   let hiddenAt = -Infinity;
+  // Where the pointer last was, since a scroll or a redraw can move what is
+  // under it without the pointer moving.
+  let pointerX = -1;
+  let pointerY = -1;
 
   function patch(live, next) {
     if (live.nodeType !== Node.ELEMENT_NODE) {
@@ -486,8 +516,9 @@ const PAGE_SCRIPT = `(() => {
     patchChildren(live, next);
   }
   function patchChildren(live, next) {
-    const have = Array.from(live.childNodes);
     const want = Array.from(next.childNodes);
+    if (want.length > 0 && want.every(keyed)) return patchKeyed(live, want);
+    const have = Array.from(live.childNodes);
     want.forEach((node, i) => {
       const old = have[i];
       if (!old) live.appendChild(node);
@@ -496,6 +527,47 @@ const PAGE_SCRIPT = `(() => {
       else patch(old, node);
     });
     for (const old of have.slice(want.length)) old.remove();
+  }
+  function keyed(node) {
+    return node.nodeType === Node.ELEMENT_NODE && node.hasAttribute("data-key");
+  }
+  // Keyed children, the table's rows, are matched by key rather than by
+  // position, so a row keeps its element, and its value, when rows arrive
+  // above it: only the new rows are added, and only the stale ones removed.
+  function patchKeyed(live, want) {
+    const have = new Map();
+    for (const node of Array.from(live.childNodes)) {
+      if (keyed(node)) have.set(node.getAttribute("data-key"), node);
+    }
+    let spot = live.firstChild;
+    for (const node of want) {
+      const key = node.getAttribute("data-key");
+      const old = have.get(key);
+      have.delete(key);
+      if (!old || old.nodeName !== node.nodeName) {
+        live.insertBefore(node, spot);
+        continue;
+      }
+      patch(old, node);
+      if (old === spot) spot = spot.nextSibling;
+      else live.insertBefore(old, spot);
+    }
+    while (spot) {
+      const rest = spot.nextSibling;
+      spot.remove();
+      spot = rest;
+    }
+  }
+  // The topmost row of the Recent table not hidden under its header, once
+  // the table is scrolled at all: the row a redraw holds in place.
+  function topRow() {
+    const box = content.querySelector(".recent-scroll");
+    if (!box || box.scrollTop === 0) return null;
+    const edge = box.querySelector("thead").getBoundingClientRect().bottom;
+    for (const row of box.querySelectorAll("tbody tr")) {
+      if (row.getBoundingClientRect().bottom > edge) return row;
+    }
+    return null;
   }
 
   function show(fade) {
@@ -526,14 +598,39 @@ const PAGE_SCRIPT = `(() => {
     tip.classList.remove("shown");
     hiddenAt = performance.now();
   }
-  document.addEventListener("mouseover", (e) => {
-    const el = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
+  // The element with a tooltip under the pointer, if any.
+  function pointed() {
+    const el = document.elementFromPoint(pointerX, pointerY);
+    return el ? el.closest("[data-tip]") : null;
+  }
+  // Aim the tooltip at el, or at nothing, as the pointer reaching it does.
+  function aim(el) {
     if (el === target) return;
     hide();
     if (!el) return;
     target = el;
     if (performance.now() - hiddenAt < INSTANT_MS) show(false);
     else timer = setTimeout(show, delay, true);
+  }
+  // Hide the tooltip such that the next one waits out the full delay.
+  function dismiss() {
+    hide();
+    hiddenAt = -Infinity;
+  }
+  document.addEventListener("mousemove", (e) => {
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+  });
+  document.addEventListener("mouseover", (e) => {
+    const el = e.target instanceof Element ? e.target.closest("[data-tip]") : null;
+    // Arriving where the pointer already was, it is the page that moved, as
+    // in a scroll, whose hover update Chromium dispatches before the scroll
+    // event itself.
+    if (e.clientX === pointerX && e.clientY === pointerY && el !== target)
+      dismiss();
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+    aim(el);
   });
   document.addEventListener("mouseout", (e) => {
     if (!e.relatedTarget) hide();
@@ -543,7 +640,9 @@ const PAGE_SCRIPT = `(() => {
     if (e.key === "Escape") hide();
   });
   window.addEventListener("scroll", () => {
-    if (tip.classList.contains("shown")) place();
+    if (!target) return;
+    if (pointed() !== target) dismiss();
+    else if (tip.classList.contains("shown")) place();
   }, true);
 
   window.addEventListener("message", (e) => {
@@ -553,10 +652,21 @@ const PAGE_SCRIPT = `(() => {
     // page has, which a bare fragment would lose, shifting every position.
     const html = "<body>" + e.data.html;
     const next = new DOMParser().parseFromString(html, "text/html");
+    // Rows arriving above the ones in view push them down, so a scrolled
+    // table scrolls by as much. At the top, the new rows come into view.
+    const row = topRow();
+    const top = row ? row.getBoundingClientRect().top : 0;
     patchChildren(content, next.body);
-    // The element under the pointer kept its identity, but maybe not its value.
+    if (row && row.isConnected) {
+      const box = row.closest(".recent-scroll");
+      box.scrollTop += row.getBoundingClientRect().top - top;
+    }
+    // The element under the pointer may be another one now, or have a new
+    // value.
     if (!target) return;
-    if (!target.isConnected || !target.dataset.tip) hide();
+    const el = pointed();
+    if (el !== target) aim(el);
+    else if (!target.dataset.tip) hide();
     else if (tip.classList.contains("shown")) show(false);
   });
   vscode.postMessage({ type: "ready" });
@@ -580,6 +690,14 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
        between them. */
     max-width: 672px;
   }
+  /* The tab fills the window: the sections above Recent keep their height,
+     the Recent table takes the rest and scrolls, and the note sits at the
+     bottom. The height is the window's, less the body's padding. */
+  #content {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100vh - 24px);
+  }
   hr {
     border: none;
     border-top: 1px solid var(--vscode-panel-border, rgba(128,128,128,0.3));
@@ -598,11 +716,24 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   .hero { margin: 12px 0 2px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
   .hero-num { font-size: 34px; font-weight: 700; line-height: 1; }
   .hero-unit { font-size: 14px; color: var(--vscode-descriptionForeground); }
-  .hero-sub { font-size: 12px; color: var(--vscode-descriptionForeground); margin: 0 0 2px; }
+  .hero-sub { font-size: 12px; color: var(--vscode-descriptionForeground); margin: 0; }
   .kv { display: grid; grid-template-columns: 1fr auto; row-gap: 5px; column-gap: 16px; }
   .kv .k { color: var(--vscode-descriptionForeground); }
   .kv .v { text-align: right; font-variant-numeric: tabular-nums; }
+  /* Grows from nothing into the height the other sections leave, so the page
+     itself scrolls only once that falls short of the header and five rows.
+     The page script holds the rows in view in place as rows arrive, which
+     the browser's own scroll anchoring does not do for this table. */
+  .recent-scroll { flex: 1 1 0px; min-height: 114px; overflow-y: auto; scrollbar-gutter: stable; overflow-anchor: none; container-type: scroll-state; }
   table.recent { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
+  /* Rows scroll under the header, so it takes the editor background that VS
+     Code shows behind the page. */
+  table.recent thead { position: sticky; top: 0; background: var(--vscode-editor-background); }
+  /* With rows scrolled out of sight above, the header casts the shadow VS
+     Code's own lists show at their top edge. */
+  @container scroll-state(scrollable: top) {
+    table.recent thead { box-shadow: 0 6px 6px -6px var(--vscode-scrollbar-shadow); }
+  }
   table.recent th { font-weight: 500; color: var(--vscode-descriptionForeground); text-align: left; }
   table.recent th, table.recent td { padding: 2px 0; }
   table.recent th:not(:last-child), table.recent td:not(:last-child) { padding-right: 12px; }
