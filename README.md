@@ -7,14 +7,14 @@
 
 A VS Code status-bar indicator showing the **token throughput and timing of your latest Claude Code interaction**.
 
-The bolt, `↯ 70.2 tok/s`, sits at the right end of the status bar's left side and updates after every interaction.
+The speedometer, a gauge icon followed by `70.2 tok/s`, sits at the right end of the status bar's left side and updates after every interaction.
 **Hover** it for a quick stats overlay; **click** it to open a full stats tab (click again to close).
 
 ## What it looks like
 
 | ![Hover overlay showing the full stats breakdown](tooltip.png) | ![Stats tab with the full per-interaction breakdown](panel.png) |
 | :------------------------------------------------------------: | :-------------------------------------------------------------: |
-|              _Hover the bolt for a quick overlay_              |                _Click it for the full stats tab_                |
+| _Hover the speedometer for a quick overlay_ |                _Click it for the full stats tab_                |
 
 ## Setup
 
@@ -34,12 +34,15 @@ Once installed, the extension needs Claude Code to export telemetry to it:
    }
    ```
 
-2. **Restart Claude Code** so it picks up the new environment.
-3. Run a prompt. The bolt updates with the throughput; hover for details.
+1. **Restart Claude Code** so it picks up the new environment.
+1. Run a prompt.
+   The speedometer updates with the throughput; hover for details.
 
 ## Reading the stats
 
-The bolt shows the **last completed** interaction's tok/s. It updates when a turn finishes, not while it is still running, so the figure is stable. The overlay and the tab break the latest turn into sections:
+The speedometer shows the **last completed** interaction's tok/s.
+It updates when a turn finishes, not while it is still running, so the figure is stable.
+The overlay and the tab break the latest turn into sections:
 
 - **Speed**: output tok/s (output tokens / total request time).
 - **Tokens**: uncached input, output, cache-write, cache-read.
@@ -209,8 +212,8 @@ An endpoint, its model ids and their rates are all that pricing a turn requires.
 | ------------------------------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `claudeSpeedometer.port`                   | `4318`                     | Port the receiver listens on. Must match the OTLP endpoint and be the same in every editor on this machine.                                      |
 | `claudeSpeedometer.exportIntervalMs`       | `2000`                     | `OTEL_LOGS_EXPORT_INTERVAL` written during auto-config. Lower = more responsive.                                                                 |
-| `claudeSpeedometer.statusBarAlignment` | `left` | Side of the status bar the bolt sits on, `left` or `right`. |
-| `claudeSpeedometer.statusBarPriority` | `-1000001` | Position within that side, where higher is further left. The default puts the bolt at the side's right end. |
+| `claudeSpeedometer.statusBarAlignment` | `left` | Side of the status bar the speedometer sits on, `left` or `right`. |
+| `claudeSpeedometer.statusBarPriority` | `-1000001` | Position within that side, where higher is further left. The default puts the speedometer at the side's right end. |
 | `claudeSpeedometer.retentionDays`          | `7`                        | Discard interactions older than this many days. Daily cost totals, and which projects billed another provider, are kept for 95 days.             |
 | `claudeSpeedometer.providers`              | `{}`                       | Rates for providers Claude Code cannot price, nested provider then model. See [Pricing a Third-Party Provider](#pricing-a-third-party-provider). |
 | `claudeSpeedometer.billingContextProvider` | `auto`                     | Which extension to ask where Claude Code is sending requests. `off` asks none, and any other value pins one extension id.                        |
@@ -221,4 +224,4 @@ Uninstalling leaves two things in place, since another editor may still run the 
 To remove them as well:
 
 1. Delete `~/.claude-speedometer/`, the history every window shares, once no editor on the machine runs the extension.
-2. Remove the five entries [Setup](#setup) added to the `env` block of `~/.claude/settings.json`, then restart Claude Code.
+1. Remove the five entries [Setup](#setup) added to the `env` block of `~/.claude/settings.json`, then restart Claude Code.

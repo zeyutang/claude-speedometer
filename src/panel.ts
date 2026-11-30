@@ -27,8 +27,9 @@ import {
 } from "./types";
 
 /**
- * The stats tab opened by clicking the bolt. Opens in the active editor group,
- * reuses the existing tab if already open, and toggles closed on a second click.
+ * The stats tab opened by clicking the speedometer. Opens in the active editor
+ * group, reuses the existing tab if already open, and toggles closed on a
+ * second click.
  */
 // While the panel is open, redraw on this cadence so the header's relative
 // "(x ago)" hint advances. A redraw that changes nothing sends nothing.
@@ -208,7 +209,7 @@ export class StatsPanel {
 
     return `
       <div class="head">
-        <span class="title">Latest Interaction</span>
+        <span class="title">Claude Code · Latest Interaction</span>
         <span class="muted">${fmtWhen(v.lastMs, now)}</span>
       </div>
 

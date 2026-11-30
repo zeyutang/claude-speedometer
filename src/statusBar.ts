@@ -6,14 +6,22 @@ import { viewOf } from "./types";
 import { buildTooltip } from "./tooltip";
 
 /**
- * The bolt indicator. Reads the shared store, so every window shows the same
- * machine-wide value. Hovering shows the stats overlay; clicking toggles the
- * solid (highlighted) vs hollow (plain) appearance.
+ * The speedometer in the status bar. Reads the shared store, so every window
+ * shows the same machine-wide value. Hovering shows the stats overlay; clicking
+ * toggles the solid (highlighted) vs hollow (plain) appearance.
  */
 // How often to rebuild the tooltip so its relative "(x ago)" hint stays current
 // between interactions. The tooltip is a static MarkdownString computed at render
 // time, so without this it would freeze at whatever age it had on the last update.
 const REFRESH_MS = 10_000;
+
+// The speedometer's id. VS Code numbers an item created without one per
+// extension host, yet files every host's items in one table by that number, so
+// once `extensions.experimental.affinity` splits a window's extensions across
+// hosts, the speedometer can share a slot with another host's item (a word
+// count, say), each update of either replacing the other. An id is qualified by
+// the extension's own, so it cannot collide.
+const ITEM_ID = "speedometer";
 
 export class SpeedStatusBar {
   private item: vscode.StatusBarItem;
@@ -31,13 +39,15 @@ export class SpeedStatusBar {
     this.timer = setInterval(() => this.render(), REFRESH_MS);
   }
 
-  /** Move the bolt to another side or position. VS Code fixes an item's
-   *  alignment and priority when it is created, so moving the bolt means
-   *  replacing its item. */
+  /** Move the speedometer to another side or position. VS Code fixes an item's
+   *  alignment and priority when it is created, so moving it means replacing
+   *  its item. */
   place(alignment: vscode.StatusBarAlignment, priority: number): void {
     if (alignment === this.item.alignment && priority === this.item.priority) {
       return;
     }
+    // The old item has to go first: the new one reuses its id, so created first
+    // it would be applied to the old entry and then removed along with it.
     this.item.dispose();
     this.item = this.createItem(alignment, priority);
   }
@@ -58,9 +68,13 @@ export class SpeedStatusBar {
     alignment: vscode.StatusBarAlignment,
     priority: number
   ): vscode.StatusBarItem {
-    const item = vscode.window.createStatusBarItem(alignment, priority);
+    const item = vscode.window.createStatusBarItem(
+      ITEM_ID,
+      alignment,
+      priority
+    );
     item.command = "claudeSpeedometer.togglePanel";
-    // The label the status bar's context menu lists the bolt under.
+    // The label the status bar's context menu lists the speedometer under.
     item.name = "Claude Code Speedometer";
     this.render(item);
     item.show();
@@ -73,7 +87,7 @@ export class SpeedStatusBar {
       turn ? viewOf(turn, Date.now()).totalTokPerSec : undefined
     );
 
-    item.text = `$(zap) ${speedStr} tok/s`;
+    item.text = `$(dashboard) ${speedStr} tok/s`;
     // While the stats tab is open, fill the item with the warning background to
     // mark the active state. VS Code only allows warning/error *backgrounds* for
     // status-bar items, and it auto-pairs a contrasting foreground, so this stays

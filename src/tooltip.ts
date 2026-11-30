@@ -26,9 +26,9 @@ const MIN_VALUE_WIDTH = 12; // keep the value column roomy even for small number
 const MAX_VALUE_WIDTH = 14; // wider values (e.g. a dated model id) overflow their own row
 
 /**
- * The overlay shown when hovering the bolt: a rich Markdown box that pops up just
- * above it. Sections render as monospace code blocks sharing one column layout,
- * so values align across every section.
+ * The overlay shown when hovering the speedometer: a rich Markdown box that
+ * pops up just above it. Sections render as monospace code blocks sharing one
+ * column layout, so values align across every section.
  */
 export function buildTooltip(
   store: SpeedStore,
@@ -57,7 +57,7 @@ export function buildTooltip(
   const cw = store.getCostWindows(now);
 
   const L: string[] = [];
-  L.push("**Latest Interaction**");
+  L.push("**Claude Code · Latest Interaction**");
   L.push("");
   L.push(`## ${fmtTokPerSec(v.totalTokPerSec)} tok/s`);
   // The timestamp sits on its own line below the headline rather than beside

@@ -69,12 +69,12 @@
             "right"
           ],
           "default": "left",
-          "description": "Side of the status bar the bolt sits on."
+          "description": "Side of the status bar the speedometer sits on."
         },
         "claudeSpeedometer.statusBarPriority": {
           "type": "number",
           "default": -1000001,
-          "markdownDescription": "Status bar priority within the side set by `#claudeSpeedometer.statusBarAlignment#`. Higher = further left, lower = further right. The default puts the bolt at that side's right end."
+          "markdownDescription": "Status bar priority within the side set by `#claudeSpeedometer.statusBarAlignment#`. Higher = further left, lower = further right. The default puts the speedometer at that side's right end."
         },
         "claudeSpeedometer.retentionDays": {
           "type": "number",

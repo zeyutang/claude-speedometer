@@ -70,8 +70,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })
   );
 
-  // The bolt's side and position apply as soon as either changes, rather than
-  // at the next reload.
+  // The speedometer's side and position apply as soon as either changes, rather
+  // than at the next reload.
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (
