@@ -153,7 +153,7 @@
         "claudeSpeedometer.billingContextProvider": {
           "type": "string",
           "default": "auto",
-          "markdownDescription": "Which extension to ask where Claude Code is sending requests. `auto` takes the first extension in this window that exports a `getBillingContext()` function and reports itself armed, `off` asks none, and any other value pins a single extension id."
+          "markdownDescription": "Which extension to ask where Claude Code is sending requests, among those in the same extension host as this one (see `#extensions.experimental.affinity#`). `auto` takes the first that exports a `getBillingContext()` function and reports itself armed, `off` asks none, and any other value pins a single extension id."
         }
       }
     }

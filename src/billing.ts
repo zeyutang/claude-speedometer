@@ -34,11 +34,11 @@ const CACHE_MS = 2000;
 const HOME_SETTINGS = path.join(os.homedir(), ".claude", "settings.json");
 
 /**
- * The exports this extension looks for on another extension in the same window:
- * a callable `getBillingContext` returning the object below. Only `armed`,
- * `endpoint` and `pricing` are consumed. The rest of the published shape
- * (`model`, `models`, `tierModels`, `costBasis`) says nothing this extension
- * does not already read off each event.
+ * The exports this extension looks for on another extension in the same
+ * extension host: a callable `getBillingContext` returning the object below.
+ * Only `armed`, `endpoint`, `costBasis` and `pricing` are consumed. The rest of
+ * the published shape (`model`, `models`, `tierModels`) says nothing this
+ * extension does not already read off each event.
  */
 interface ProviderExports {
   getBillingContext?: () => unknown;
@@ -111,8 +111,13 @@ export class BillingService implements BillingSource {
   private readonly relay = new ProviderRelay();
   private readonly relayTimer: ReturnType<typeof setInterval>;
   private readonly folderSubscription: vscode.Disposable;
+  private readonly extensionSubscription: vscode.Disposable;
+  // The pinned id last warned about, lowercased, so that a pin is warned about
+  // once rather than at every check.
+  private warnedPin: string | undefined;
 
-  constructor() {
+  /** `ownId` is this extension's id, which a warning about the pin names. */
+  constructor(private readonly ownId: string) {
     this.subscription = vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration("claudeSpeedometer")) return;
       this.priceTable = undefined;
@@ -122,20 +127,30 @@ export class BillingService implements BillingSource {
       this.relays = undefined;
       this.contexts.clear();
       this.publishRelay();
+      if (e.affectsConfiguration("claudeSpeedometer.billingContextProvider")) {
+        this.checkPin();
+      }
       this.emitter.fire();
     });
     this.folderSubscription = vscode.workspace.onDidChangeWorkspaceFolders(
       () => this.publishRelay()
     );
+    // An extension installed, removed, enabled or disabled while this window
+    // runs changes what the scan can find.
+    this.extensionSubscription = vscode.extensions.onDidChange(() =>
+      this.checkPin()
+    );
     // A provider announces nothing when its answer changes, and may not even be
     // active yet at this point, so its answer is polled.
     this.relayTimer = setInterval(() => this.publishRelay(), RELAY_TICK_MS);
     this.publishRelay();
+    this.checkPin();
   }
 
   dispose(): void {
     clearInterval(this.relayTimer);
     this.relay.clear();
+    this.extensionSubscription.dispose();
     this.folderSubscription.dispose();
     this.subscription.dispose();
     this.emitter.dispose();
@@ -290,9 +305,13 @@ export class BillingService implements BillingSource {
   }
 
   /**
-   * Ask the billing-context provider extension in this window, if there is one.
-   * The setting gates the scan: "auto" takes the first armed provider found,
-   * "off" skips it, and any other value pins one extension id.
+   * Ask the billing-context provider extension in this extension host, if there
+   * is one. `vscode.extensions.all` lists this host's extensions alone, so a
+   * provider in another window is heard only through that window's relay, and
+   * one that `extensions.experimental.affinity` runs in another host of this
+   * window is not heard at all. The setting gates the scan: "auto" takes the
+   * first armed provider found, "off" skips it, and any other value pins one
+   * extension id.
    */
   private resolveProvider(): ProviderAnswer | undefined {
     const now = Date.now();
@@ -305,12 +324,9 @@ export class BillingService implements BillingSource {
   }
 
   private scanProviders(): ProviderAnswer | undefined {
-    const pin = vscode.workspace
-      .getConfiguration("claudeSpeedometer")
-      .get<string>("billingContextProvider", "auto")
-      .trim();
-    if (pin.toLowerCase() === "off") return undefined;
-    const pinned = pin.toLowerCase() === "auto" ? undefined : pin.toLowerCase();
+    const pin = providerPin().toLowerCase();
+    if (pin === "off") return undefined;
+    const pinned = pin === "auto" ? undefined : pin;
     for (const ext of vscode.extensions.all) {
       if (pinned && ext.id.toLowerCase() !== pinned) continue;
       if (!ext.isActive) continue; // exports are only populated once activated
@@ -327,6 +343,47 @@ export class BillingService implements BillingSource {
     }
     return undefined;
   }
+
+  /**
+   * Warn when the setting pins an extension that `vscode.extensions.all` does
+   * not list, which the scan therefore never asks: one not installed or not
+   * enabled here, or one running in another extension host, as when
+   * `extensions.experimental.affinity` gives the two extensions different
+   * numbers, or a number to only one of them. Once per pin, and again only
+   * after the pin has changed or its extension has been listed.
+   */
+  private checkPin(): void {
+    const pin = providerPin();
+    const id = pin.toLowerCase();
+    if (
+      !id ||
+      id === "auto" ||
+      id === "off" ||
+      vscode.extensions.all.some((ext) => ext.id.toLowerCase() === id)
+    ) {
+      this.warnedPin = undefined;
+      return;
+    }
+    if (id === this.warnedPin) return;
+    this.warnedPin = id;
+    void vscode.window.showWarningMessage(
+      `Claude Speedometer: billingContextProvider pins "${pin}", but no ` +
+        `extension with that id runs in the same extension host as this one, ` +
+        `so it is never asked. Check the id, and that the extension is ` +
+        `installed and enabled. If extensions.experimental.affinity is set, ` +
+        `give "${pin}" and "${this.ownId}" the same number there, or leave ` +
+        `both out.`
+    );
+  }
+}
+
+/** The `claudeSpeedometer.billingContextProvider` setting, trimmed: "auto",
+ *  "off", an extension id, or empty, which counts as "auto". */
+function providerPin(): string {
+  return vscode.workspace
+    .getConfiguration("claudeSpeedometer")
+    .get<string>("billingContextProvider", "auto")
+    .trim();
 }
 
 /** The context a record or a provider claims. Either is an override in its own

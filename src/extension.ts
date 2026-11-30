@@ -25,7 +25,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   store = new SpeedStore();
   store.startWatching();
 
-  billing = new BillingService();
+  billing = new BillingService(context.extension.id);
 
   statusBar = new SpeedStatusBar(
     store,

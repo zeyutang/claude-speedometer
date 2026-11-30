@@ -6,6 +6,7 @@
   The tab's refresh, every few seconds while Claude Code is working, no longer dismisses them or keeps them from appearing.
 - The Recent interactions table now fills the rest of the stats tab and scrolls within it, listing up to the last 200 interactions under a header that stays in view.
   The note below it stays at the bottom of the tab, and once you scroll down, the rows in view stay put as new interactions arrive.
+- A warning now appears when `claudeSpeedometer.billingContextProvider` pins an extension this one cannot ask, such as one that `extensions.experimental.affinity` runs in a separate extension host.
 
 ## 1.8.7
 
