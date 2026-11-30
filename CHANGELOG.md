@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.9
 
 - The speedometer in the status bar now shows a gauge icon instead of a bolt, and the titles of its overlay and the stats tab now begin with Claude Code.
 - The speedometer no longer disappears until the next interaction, or covers another extension's status bar item such as a word count, when `extensions.experimental.affinity` runs the two in separate extension hosts.
