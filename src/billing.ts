@@ -378,12 +378,14 @@ export class BillingService implements BillingSource {
 }
 
 /** The `claudeSpeedometer.billingContextProvider` setting, trimmed: "auto",
- *  "off", an extension id, or empty, which counts as "auto". */
+ *  "off", an extension id, or empty, which counts as "auto". A value that is
+ *  not a string, which settings.json accepts despite the declared type, counts
+ *  as "auto" too. */
 function providerPin(): string {
-  return vscode.workspace
+  const value = vscode.workspace
     .getConfiguration("claudeSpeedometer")
-    .get<string>("billingContextProvider", "auto")
-    .trim();
+    .get<unknown>("billingContextProvider", "auto");
+  return typeof value === "string" ? value.trim() : "auto";
 }
 
 /** The context a record or a provider claims. Either is an override in its own
