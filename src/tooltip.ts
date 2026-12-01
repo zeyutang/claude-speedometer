@@ -23,7 +23,7 @@ interface Section {
 
 const GAP = "     "; // spacing between the label and value columns
 const MIN_VALUE_WIDTH = 12; // keep the value column roomy even for small numbers
-const MAX_VALUE_WIDTH = 14; // wider values (e.g. a dated model id) overflow their own row
+const MAX_VALUE_WIDTH = 14; // wider values (e.g. a model id) overflow their own row
 
 /**
  * The overlay shown when hovering the speedometer: a rich Markdown box that
@@ -108,7 +108,7 @@ export function buildTooltip(
   ];
 
   // One shared right edge across every section's key/value block. A value wider than
-  // MAX_VALUE_WIDTH (e.g. a dated model id) is an outlier: it does not widen the shared
+  // MAX_VALUE_WIDTH (e.g. a model id) is an outlier: it does not widen the shared
   // column, so the numeric rows stay compact, yet it still right-aligns to the same edge
   // by borrowing the room left free by its short key.
   const allRows = sections.flatMap((s) => s.rows);

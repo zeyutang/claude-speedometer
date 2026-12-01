@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The Model section of the overlay and the stats tab now keeps the `claude-` prefix of a model id, reading `claude-opus-5-5` rather than `opus-5-5`.
+
 ## 1.8.9
 
 - The speedometer in the status bar now shows a gauge icon instead of a bolt, and the titles of its overlay and the stats tab now begin with Claude Code.

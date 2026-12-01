@@ -9,6 +9,7 @@ import {
   fmtInt,
   fmtIntCompact,
   fmtModel,
+  fmtModelShort,
   fmtPricedCost,
   fmtTime,
   fmtTimestamp,
@@ -173,9 +174,9 @@ export class StatsPanel {
         const session = rv.sessionId ? rv.sessionId.slice(0, 8) : "-";
         const model = rv.model ?? "-";
         // Model column reads e.g. "opus-4-8 | max": the shortened id (see
-        // fmtModel) plus the lowercased effort level. The tooltip keeps the
-        // full id.
-        const modelShort = fmtModel(rv.model);
+        // fmtModelShort) plus the lowercased effort level. The tooltip keeps
+        // the full id.
+        const modelShort = fmtModelShort(rv.model);
         const effort = rv.effort ? rv.effort.toLowerCase() : "";
         const modelCell = effort ? `${modelShort} | ${effort}` : modelShort;
         const modelTip = effort ? `${model} | ${effort}` : model;
@@ -250,9 +251,7 @@ export class StatsPanel {
       <hr />
       <h3>Model</h3>
       ${kv([
-        // The full id, which the shortened form drops a namespace from, is the
-        // tooltip.
-        ["Model", fmtModel(v.model), v.model ?? "-"],
+        modelRow(v),
         // Endpoint row appears only for a turn Claude Code could not price
         // itself, where which endpoint served it is what decides the figure
         // above. A first-party turn has nothing to disambiguate.
@@ -388,6 +387,16 @@ function latestCostRow(v: TurnView): KvRow {
 function windowRow(label: string, w: CostWindow): KvRow {
   const value = fmtCostWindow(w);
   return w.lowerBound ? [label, value, LOWER_BOUND_TITLE] : [label, value];
+}
+
+/** The model id, hovering to the full form where the display drops a vendor
+ *  namespace from it. An id with no namespace shows whole, so its hover would
+ *  only repeat it. */
+function modelRow(v: TurnView): KvRow {
+  const value = fmtModel(v.model);
+  return v.model && v.model !== value
+    ? ["Model", value, v.model]
+    : ["Model", value];
 }
 
 /** The base URL, hovering to the full form the display drops the scheme from,

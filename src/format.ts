@@ -99,18 +99,26 @@ export function fmtEndpoint(endpoint: string | undefined): string {
   return endpoint.replace(/^https?:\/\//, "");
 }
 
-/** A model id as shown in the UI, reduced to the part that identifies the model:
- *  the vendor namespace every id from one provider shares
- *  ("accounts/fireworks/models/glm-5p3" -> "glm-5p3") and the `claude-` prefix
- *  every first-party id shares ("claude-opus-5[1m]" -> "opus-5[1m]"). Neither
- *  distinguishes one row from another, and together they cost more columns than
- *  the name itself in a layout budgeted to the short form. Callers pair it with
- *  the full id on hover wherever the surface allows one. A degenerate id that
- *  stripping would empty ("vendor/", "claude-") keeps its full text instead. */
+/** A model id as shown in the UI, without the vendor namespace every id from
+ *  one provider shares ("accounts/fireworks/models/glm-5p3" -> "glm-5p3"),
+ *  which costs more columns than the name itself. The name keeps a `claude-`
+ *  prefix ("claude-opus-5[1m]"), which only the Recent table's tight column
+ *  drops as well (see {@link fmtModelShort}). Callers pair it with the full id
+ *  on hover wherever the two differ and the surface allows one. A degenerate
+ *  id that stripping would empty ("vendor/") keeps its full text instead. */
 export function fmtModel(model: string | undefined): string {
   if (!model) return "-";
-  const leaf = model.slice(model.lastIndexOf("/") + 1);
-  return leaf.replace(/^claude-/, "") || model;
+  return model.slice(model.lastIndexOf("/") + 1) || model;
+}
+
+/** {@link fmtModel} without the `claude-` prefix every Claude id shares
+ *  ("claude-opus-5[1m]" -> "opus-5[1m]"), for the Recent table, whose Model
+ *  column is budgeted to the short form and where the prefix distinguishes no
+ *  row from another. Callers pair it with the full id on hover. A name that
+ *  dropping the prefix would empty ("claude-") keeps it instead. */
+export function fmtModelShort(model: string | undefined): string {
+  const name = fmtModel(model);
+  return name.replace(/^claude-/, "") || name;
 }
 
 export function fmtCost(usd: number): string {
