@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { BillingService } from "./billing";
 import { SpeedStore } from "./store";
 import {
+  fmtClock,
   fmtCostWindow,
   fmtEffort,
   fmtEndpoint,
@@ -10,7 +11,6 @@ import {
   fmtPricedCost,
   fmtTime,
   fmtTokPerSec,
-  fmtWhen,
   isFastModeOn,
 } from "./format";
 import { viewOf } from "./types";
@@ -29,6 +29,12 @@ const MAX_VALUE_WIDTH = 14; // wider values (e.g. a model id) overflow their own
  * The overlay shown when hovering the speedometer: a rich Markdown box that
  * pops up just above it. Sections render as monospace code blocks sharing one
  * column layout, so values align across every section.
+ *
+ * What it shows changes only with what it reports (a new interaction, a new
+ * rate, a new day), never with the time elapsed since: VS Code replaces a hover
+ * that is showing whenever the item's tooltip changes, fading the replacement
+ * in from transparent, so a value that ticks over between interactions, such
+ * as an "x ago" hint, makes the open overlay blink at every rebuild.
  */
 export function buildTooltip(
   store: SpeedStore,
@@ -62,9 +68,10 @@ export function buildTooltip(
   L.push(`## ${fmtTokPerSec(v.totalTokPerSec)} tok/s`);
   // The timestamp sits on its own line below the headline rather than beside
   // the title: as plain body text it wraps if it must, whereas on the title
-  // line it set a minimum width that stretched the whole popup.
+  // line it set a minimum width that stretched the whole popup. It is the clock
+  // time alone, with no "x ago" hint (see above).
   L.push("");
-  L.push(fmtWhen(v.lastMs, now));
+  L.push(fmtClock(v.lastMs, now));
 
   const sections: Section[] = [
     {

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The Model section of the overlay and the stats tab now keeps the `claude-` prefix of a model id, reading `claude-opus-5-5` rather than `opus-5-5`.
+- The overlay no longer blinks at regular intervals while it is open.
+  It now shows the time of the latest interaction without the "x ago" hint, which the stats tab keeps.
 
 ## 1.8.9
 

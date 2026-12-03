@@ -207,7 +207,8 @@ export function fmtTimestampShort(ms: number): string {
 
 /** Absolute time plus a relative hint: "2:34:05 PM (5s ago)". The absolute part
  *  is the source of truth; the relative part stays current only if the caller
- *  re-renders periodically (see the refresh timers in the status bar / panel). */
+ *  re-renders periodically, as the stats tab does. The overlay must not use it
+ *  (see buildTooltip). */
 export function fmtWhen(ms: number, nowMs: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "-";
   return `${fmtClock(ms, nowMs)} (${fmtAgo(Math.max(0, nowMs - ms))})`;

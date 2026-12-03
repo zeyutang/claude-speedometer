@@ -70,7 +70,8 @@ A few things to know about the numbers:
 - One "interaction" sums a single prompt's (`prompt.id`) API calls **to one model**, including tool-call steps and any sub-agents that run on that model.
   Claude Code stamps every request it makes while a prompt is in flight with that prompt's id, including ones it routes to a different model, so the Haiku call that names a new session becomes its own interaction instead of adding its tokens to your turn.
 - Stats are **global** across all Claude Code sessions and windows, not filtered to the current workspace.
-- Interaction times show the wall-clock time **in your local timezone** plus a live "x ago" hint that refreshes on its own, so it stays accurate instead of freezing at the value from the last interaction.
+- Interaction times show the wall-clock time **in your local timezone**.
+  The stats tab adds a live "x ago" hint that refreshes on its own, so it stays accurate instead of freezing at the value from the last interaction.
 
 ### Where the Cost Figures Come From
 
