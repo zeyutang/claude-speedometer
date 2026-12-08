@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A rate in a BYOK record or in `claudeSpeedometer.providers` can now carry a `longPrompt` tier for a provider's long-context pricing, charging a request whose prompt passes `abovePromptTokens` the tier's rates on every token, the way Claude Code prices such a tier.
+  Each request of an interaction is judged on its own prompt.
+
 ## 1.9.0
 
 - The overlay's Model section and the stats tab's Recent table now keep the `claude-` prefix of a model id, reading `claude-opus-5-5` rather than `opus-5-5`.

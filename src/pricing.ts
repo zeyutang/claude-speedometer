@@ -24,7 +24,7 @@ import { URL } from "url";
 export const ANTHROPIC_DEFAULT_ENDPOINT = "https://api.anthropic.com";
 
 /**
- * Rates for one model, in USD per million tokens.
+ * The four rates of one pricing tier, in USD per million tokens.
  *
  * All four are required rather than derived from `input`, because the cache
  * write rate genuinely varies by biller: Anthropic surcharges a write (1.25x
@@ -33,11 +33,29 @@ export const ANTHROPIC_DEFAULT_ENDPOINT = "https://api.anthropic.com";
  * input token. Deriving the write rate would be right for one and wrong for the
  * other, and wrong silently.
  */
-export interface ModelRate {
+export interface TokenRates {
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
+}
+
+/** Rates for one model: its ordinary tier, plus the tier that replaces it for
+ *  a long prompt, where the provider has long-context pricing. */
+export interface ModelRate extends TokenRates {
+  longPrompt?: LongPromptTier;
+}
+
+/**
+ * A provider's long-context pricing: dearer rates for a request whose prompt
+ * passes a size, charged on every token of that request, its output included,
+ * rather than as a surcharge on the tokens past the threshold. The shape is
+ * the `longPrompt` of Claude Code's own `modelPricing` overrides, with one
+ * cache-write rate as everywhere here.
+ */
+export interface LongPromptTier extends TokenRates {
+  /** The largest prompt, in tokens, still charged at the ordinary rates. */
+  abovePromptTokens: number;
 }
 
 /**
@@ -101,18 +119,37 @@ export interface BillingContext {
  */
 export type CostBasis = "upstream" | "local";
 
-/** The parts of a turn that determine its cost. `Turn` satisfies this
- *  structurally, and naming the subset here keeps this module free of a
- *  back-edge to the shared type module, which imports from it. */
-export interface CostInputs {
-  model?: string;
-  endpoint?: string;
-  costBasis?: CostBasis;
-  costUsd: number;
+/** Token counts in the four buckets Claude Code reports. They are disjoint
+ *  (`input_tokens` excludes both cache buckets), so they simply add, and the
+ *  prompt a request sent is its input, cache reads and cache writes
+ *  together. */
+export interface TokenCounts {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
+}
+
+/** One request's counts as a row records them. A tuple rather than a
+ *  {@link TokenCounts}, because a row keeps one per request and the shared
+ *  history is serialized whole on every write. */
+export type RequestTokens = [
+  input: number,
+  output: number,
+  cacheRead: number,
+  cacheCreation: number,
+];
+
+/** The parts of a turn that determine its cost. `Turn` satisfies this
+ *  structurally, and naming the subset here keeps this module free of a
+ *  back-edge to the shared type module, which imports from it. */
+export interface CostInputs extends TokenCounts {
+  model?: string;
+  endpoint?: string;
+  costBasis?: CostBasis;
+  costUsd: number;
+  requests: number;
+  requestTokens?: readonly RequestTokens[];
   lastRate?: ModelRate;
   lastPricedUsd?: number;
 }
@@ -326,10 +363,8 @@ export function lookupRate(
   return prices.byModel.get(m);
 }
 
-/** Token counts times their rates, per million. The four buckets Claude Code
- *  reports are disjoint (`input_tokens` excludes both cache buckets), so they
- *  simply add. */
-export function computeCost(t: CostInputs, r: ModelRate): number {
+/** Token counts times their rates, per million. */
+function costAt(t: TokenCounts, r: TokenRates): number {
   return (
     (t.inputTokens * r.input +
       t.outputTokens * r.output +
@@ -337,6 +372,167 @@ export function computeCost(t: CostInputs, r: ModelRate): number {
       t.cacheCreationTokens * r.cacheWrite) /
     1e6
   );
+}
+
+/** The prompt a request sent: all of its input, cached or not. */
+function promptOf(t: TokenCounts): number {
+  return t.inputTokens + t.cacheReadTokens + t.cacheCreationTokens;
+}
+
+/**
+ * The tier a request is charged at, decided on the prompt it sent. This is
+ * Claude Code's own rule (as of 2.1.337): a prompt strictly larger than the
+ * threshold takes the long-prompt tier for every token of the request, and any
+ * other prompt the ordinary one, so a request is never split at the threshold.
+ */
+function tierFor(rate: ModelRate, t: TokenCounts): TokenRates {
+  const tier = rate.longPrompt;
+  return tier && promptOf(t) > tier.abovePromptTokens ? tier : rate;
+}
+
+/** One request's usage as the API reports it: its four counts, and the
+ *  sampling iterations it ran, where the response itemizes them. */
+export interface RequestUsage extends TokenCounts {
+  /** The response's `usage.iterations`, each entry as the API spells it. */
+  iterations?: readonly unknown[];
+}
+
+/**
+ * One request's cost at `rate`.
+ *
+ * A request that ran several sampling iterations is judged an iteration at a
+ * time, as Claude Code judges it: its iterations of type "message" are the
+ * parts whenever each carries all four counts and together they add up to the
+ * request's, and otherwise the request is judged whole. Claude Code also
+ * assigns the request's 1-hour cache writes among those parts, which matters
+ * only where the two cache lifetimes are priced apart, as they are not here.
+ *
+ * Claude Code's api_request event carries a request's totals and never its
+ * iterations, so a request recorded from telemetry is always judged whole.
+ */
+export function requestCost(usage: RequestUsage, rate: ModelRate): number {
+  let usd = 0;
+  for (const part of judgedParts(usage)) {
+    usd += costAt(part, tierFor(rate, part));
+  }
+  return usd;
+}
+
+// The four counts, each with the API's spelling of it.
+const USAGE_FIELDS = [
+  ["inputTokens", "input_tokens"],
+  ["outputTokens", "output_tokens"],
+  ["cacheReadTokens", "cache_read_input_tokens"],
+  ["cacheCreationTokens", "cache_creation_input_tokens"],
+] as const;
+
+/** The parts of a request whose prompts are judged one at a time: its
+ *  "message" iterations when they account for it exactly, and otherwise the
+ *  request itself. */
+function judgedParts(usage: RequestUsage): TokenCounts[] {
+  const iterations = Array.isArray(usage.iterations)
+    ? usage.iterations.filter(
+        (it) => (it as { type?: unknown } | null)?.type === "message",
+      )
+    : [];
+  if (iterations.length === 0) return [usage];
+  const parts: TokenCounts[] = [];
+  for (const it of iterations) {
+    const part = {} as TokenCounts;
+    for (const [field, spelling] of USAGE_FIELDS) {
+      const n = (it as Record<string, unknown>)[spelling];
+      if (!isCount(n)) return [usage];
+      part[field] = n;
+    }
+    parts.push(part);
+  }
+  for (const [field] of USAGE_FIELDS) {
+    let sum = 0;
+    for (const part of parts) sum += part[field];
+    if (sum !== usage[field]) return [usage];
+  }
+  return parts;
+}
+
+/** A token count: a finite, non-negative number. */
+function isCount(n: unknown): n is number {
+  return typeof n === "number" && Number.isFinite(n) && n >= 0;
+}
+
+/**
+ * A turn's cost at `rate`.
+ *
+ * Without a long-prompt tier, cost is linear in the token counts, so a turn's
+ * sums price it exactly. A tier is decided per request, which the sums cannot
+ * recover, so a row priced locally records each request's counts as it
+ * arrives (see `Turn.requestTokens`), and each is judged on its own.
+ *
+ * What the sums hold beyond the recorded requests comes from requests whose
+ * counts were never kept: those a row took before it was priced locally, and
+ * any added by an earlier build, which kept none. That remainder is judged as
+ * one request when it is one, or when even its whole prompt stays within the
+ * threshold, both of which are exact, and is otherwise charged the ordinary
+ * rates, which is what the earlier build charged it.
+ */
+export function computeCost(t: CostInputs, rate: ModelRate): number {
+  const tier = rate.longPrompt;
+  if (!tier) return costAt(t, rate);
+  const { usd, count, rest } = recordedPart(t, rate) ?? {
+    usd: 0,
+    count: 0,
+    rest: countsOf(t),
+  };
+  if (USAGE_FIELDS.every(([field]) => rest[field] === 0)) return usd;
+  const single = t.requests - count <= 1;
+  return (
+    usd +
+    (single || promptOf(rest) <= tier.abovePromptTokens
+      ? requestCost(rest, rate)
+      : costAt(rest, rate))
+  );
+}
+
+/** The cost of a turn's recorded requests, how many there are, and what of
+ *  its sums they leave unaccounted for. Undefined when they outrun the sums,
+ *  which no record of this turn's own requests can do, so that the turn is
+ *  priced as though it had kept none. */
+function recordedPart(
+  t: CostInputs,
+  rate: ModelRate,
+): { usd: number; count: number; rest: TokenCounts } | undefined {
+  const rest = countsOf(t);
+  let usd = 0;
+  let count = 0;
+  for (const entry of t.requestTokens ?? []) {
+    const part = readRequestTokens(entry);
+    if (!part) continue;
+    usd += requestCost(part, rate);
+    count += 1;
+    for (const [field] of USAGE_FIELDS) rest[field] -= part[field];
+  }
+  if (USAGE_FIELDS.some(([field]) => rest[field] < 0)) return undefined;
+  return { usd, count, rest };
+}
+
+/** A turn's four sums, copied. */
+function countsOf(t: TokenCounts): TokenCounts {
+  return {
+    inputTokens: t.inputTokens,
+    outputTokens: t.outputTokens,
+    cacheReadTokens: t.cacheReadTokens,
+    cacheCreationTokens: t.cacheCreationTokens,
+  };
+}
+
+/** One recorded request's counts, or undefined when the entry is not four
+ *  token counts, as in a history edited by hand. */
+function readRequestTokens(entry: unknown): TokenCounts | undefined {
+  if (!Array.isArray(entry) || entry.length !== 4 || !entry.every(isCount)) {
+    return undefined;
+  }
+  const [inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens] =
+    entry;
+  return { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens };
 }
 
 /**
@@ -371,20 +567,48 @@ export function priceTurn(t: CostInputs, prices: PriceTable): PricedCost {
   return { state: "unpriced" };
 }
 
-/** One rate object from configuration, or undefined if it is not four finite,
- *  non-negative numbers. A partial row is dropped rather than half-applied: a
- *  missing rate would silently undercount, which is the failure mode this
- *  module is here to prevent. */
+/**
+ * One rate object from configuration, or undefined if it is not four finite,
+ * non-negative numbers, joined at most by a well-formed `longPrompt` tier. A
+ * partial row is dropped rather than half-applied: a missing rate would
+ * silently undercount, which is the failure mode this module is here to
+ * prevent. A malformed tier drops the row for the same reason, since the row
+ * applied without it would charge every long prompt the ordinary rates.
+ * Claude Code skips such a row of its own `modelPricing` overrides as well.
+ */
 function readRate(raw: unknown): ModelRate | undefined {
+  const rate = readTokenRates(raw);
+  if (!rate) return undefined;
+  const tier = (raw as { longPrompt?: unknown }).longPrompt;
+  if (tier === undefined) return rate;
+  const longPrompt = readLongPrompt(tier);
+  return longPrompt ? { ...rate, longPrompt } : undefined;
+}
+
+/** The four rates of one tier, or undefined unless each is a finite,
+ *  non-negative number. */
+function readTokenRates(raw: unknown): TokenRates | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const o = raw as Record<string, unknown>;
-  const out = {} as ModelRate;
+  const out = {} as TokenRates;
   for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) {
     const n = typeof o[k] === "number" ? (o[k] as number) : NaN;
     if (!Number.isFinite(n) || n < 0) return undefined;
     out[k] = n;
   }
   return out;
+}
+
+/** A `longPrompt` tier, or undefined unless it carries all five figures: the
+ *  four rates, and a positive whole number for `abovePromptTokens`. */
+function readLongPrompt(raw: unknown): LongPromptTier | undefined {
+  const rates = readTokenRates(raw);
+  if (!rates) return undefined;
+  const above = (raw as { abovePromptTokens?: unknown }).abovePromptTokens;
+  if (typeof above !== "number" || !Number.isInteger(above) || above <= 0) {
+    return undefined;
+  }
+  return { ...rates, abovePromptTokens: above };
 }
 
 /** The ids one configured model can arrive under: its own key first, then each
@@ -455,7 +679,7 @@ function readEndpoints(raw: unknown): string[] {
 /**
  * Build a price table from the `claudeSpeedometer.providers` setting value:
  * provider name -> `{ endpoint, models }`, where each model id carries its four
- * rates and optionally the ids it is `reportedAs`.
+ * rates, and optionally a `longPrompt` tier and the ids it is `reportedAs`.
  *
  * The provider name is a label the user chooses and nothing keys on it; the
  * `endpoint` is what a turn is matched against. A provider with no usable

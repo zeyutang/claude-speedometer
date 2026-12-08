@@ -137,6 +137,7 @@ Matching is exact and there is no wildcard, so a model you have no rate for read
 
 All four rates are required.
 A cache write costs 1.25x to 2x the input rate on Anthropic's billing, but only the plain input rate on a gateway that bills input, cached input and output alone, so it cannot be derived from the others.
+A model with long-context pricing can also take a `longPrompt` tier, described under [Declaring a Provider This Extension Cannot See](#declaring-a-provider-this-extension-cannot-see).
 
 Where two serving tiers of one model report under the same id, no configuration can separate them, and the rate written against that id wins.
 Point your task tiers at one of them, or accept that both are costed alike.
@@ -207,6 +208,22 @@ Directories are also the only join available, telemetry carrying a session id an
 
 `costBasis` is `"unknown"` when Claude Code did not recognize the model and priced it at its default model's rate, which is the only thing the writer knows and this extension cannot infer.
 `reportedAs` works exactly as it does in the setting above, and `rate` takes the same four figures.
+
+**A `rate` can add a `longPrompt` tier for a provider's long-context pricing**, which charges a request at dearer rates once its prompt passes a size:
+
+```jsonc
+"rate": {
+  "input": 2, "output": 10, "cacheRead": 0.1, "cacheWrite": 2.5,
+  "longPrompt": {
+    "abovePromptTokens": 272000,
+    "input": 4, "output": 15, "cacheRead": 0.2, "cacheWrite": 5
+  }
+}
+```
+
+A request whose prompt (its input, cache reads and cache writes together) comes to more than `abovePromptTokens` is charged the tier's rates on every token, its output included, and any other request the ordinary rates, which is how Claude Code prices the same tier in its own `modelPricing` overrides.
+The tier needs all five figures, with `abovePromptTokens` a positive whole number, and a model with a malformed tier reads as `unpriced`, as one with a malformed rate does.
+A `rate` without the tier prices as before.
 
 **The format carries no credential and has no field for one.**
 An endpoint, its model ids and their rates are all that pricing a turn requires.

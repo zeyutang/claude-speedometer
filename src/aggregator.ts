@@ -14,6 +14,7 @@ import {
   BillingContext,
   BillingSource,
   NO_BILLING_SOURCE,
+  RequestTokens,
   costBasisFor,
   isFirstPartyEndpoint,
   priceTurn,
@@ -23,9 +24,11 @@ import {
 import { isWithinDir, resolveWorkspace } from "./workspace";
 
 // Cap on retained turns. The whole set is serialized into state.json on every
-// update and re-parsed by each window, so this bounds that file's size; ~1k
-// small turn records is well under a megabyte. Age-based retention (retentionDays)
-// still applies, so the effective history is whichever limit is reached first.
+// update and re-parsed by each window, so this bounds that file's size: ~1k
+// turn records come to well under a megabyte, plus some 25 bytes for each
+// request of a locally priced turn, which keeps every request's counts.
+// Age-based retention (retentionDays) still applies, so the effective history
+// is whichever limit is reached first.
 const MAX_TURNS = 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // How many days of the daily-cost ledger to keep. Last Month reaches furthest
@@ -167,17 +170,26 @@ export class Aggregator extends EventEmitter {
     }
 
     const duration = num(attrs, "duration_ms") ?? 0;
+    const tokens: RequestTokens = [
+      num(attrs, "input_tokens") ?? 0,
+      num(attrs, "output_tokens") ?? 0,
+      num(attrs, "cache_read_tokens") ?? 0,
+      num(attrs, "cache_creation_tokens") ?? 0,
+    ];
 
     turn.requests += 1;
-    turn.inputTokens += num(attrs, "input_tokens") ?? 0;
-    turn.outputTokens += num(attrs, "output_tokens") ?? 0;
-    turn.cacheReadTokens += num(attrs, "cache_read_tokens") ?? 0;
-    turn.cacheCreationTokens += num(attrs, "cache_creation_tokens") ?? 0;
+    turn.inputTokens += tokens[0];
+    turn.outputTokens += tokens[1];
+    turn.cacheReadTokens += tokens[2];
+    turn.cacheCreationTokens += tokens[3];
     turn.totalDurationMs += duration;
     // Only a first-party figure is banked. Anywhere else `cost_usd` is Claude
     // Code's guess at Anthropic's rate for a model it does not recognize, so the
-    // row keeps its token counts and is priced from them at render time.
+    // row keeps its token counts and is priced from them at render time: each
+    // request's as well as their sums, since a long-prompt tier is decided on
+    // the prompt of one request at a time.
     if (turn.costBasis !== "local") turn.costUsd += num(attrs, "cost_usd") ?? 0;
+    else (turn.requestTokens ??= []).push(tokens);
     // Events can arrive out of order within a batch: keep the extremes.
     if (ts > turn.lastMs) turn.lastMs = ts;
     if (ts < turn.startMs) turn.startMs = ts;
@@ -517,7 +529,7 @@ export class Aggregator extends EventEmitter {
     this.bankTurnsIntoLedger();
     this.prune();
     return {
-      version: 4,
+      version: 5,
       updatedMs: Date.now(),
       displayId: this.displayId,
       turns: [...this.turns.values()],

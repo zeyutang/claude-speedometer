@@ -137,6 +137,45 @@
                       "minimum": 0,
                       "description": "USD per million cache-write tokens. Not derivable from `input`: Anthropic surcharges a write, a gateway billing only input / cached input / output does not."
                     },
+                    "longPrompt": {
+                      "type": "object",
+                      "required": [
+                        "abovePromptTokens",
+                        "input",
+                        "output",
+                        "cacheRead",
+                        "cacheWrite"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Long-context pricing: the rates charged instead, on every token of a request, output included, once its prompt (input, cache reads and cache writes together) is larger than `abovePromptTokens`.",
+                      "properties": {
+                        "abovePromptTokens": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "description": "The largest prompt, in tokens, still charged at the ordinary rates."
+                        },
+                        "input": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "USD per million input tokens."
+                        },
+                        "output": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "USD per million output tokens."
+                        },
+                        "cacheRead": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "USD per million cache-read tokens."
+                        },
+                        "cacheWrite": {
+                          "type": "number",
+                          "minimum": 0,
+                          "description": "USD per million cache-write tokens."
+                        }
+                      }
+                    },
                     "reportedAs": {
                       "type": "array",
                       "items": {
@@ -161,7 +200,8 @@
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "vscode:prepublish": "npm run compile"
+    "vscode:prepublish": "npm run compile",
+    "test": "npm run compile && node --test out/test/"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

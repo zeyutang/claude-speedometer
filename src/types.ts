@@ -5,6 +5,7 @@ import {
   ModelRate,
   PriceTable,
   PricedCost,
+  RequestTokens,
   emptyPriceTable,
   priceTurn,
 } from "./pricing";
@@ -32,6 +33,12 @@ export interface Turn {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
+  /** Each request's own counts, recorded while the row is priced locally. A
+   *  long-prompt tier is decided on the prompt of each request alone, which
+   *  the sums above cannot recover, so a rate that has one prices the row
+   *  request by request from these. A first-party row keeps none, Claude Code
+   *  pricing its requests itself. */
+  requestTokens?: RequestTokens[];
 
   // timing (ms)
   totalDurationMs: number; // sum of per-request duration_ms (wall-clock, incl. retries)
@@ -141,9 +148,10 @@ export function str(attrs: Attrs, key: string): string | undefined {
 export interface Snapshot {
   // 2 adds the per-turn cost basis and the unpriced-day markers below, 3 the
   // remembered per-turn cost and the gateway-directory memory, 4 the remembered
-  // per-turn rate. All are additions, so an older build still reads a newer
-  // snapshot and a newer build an older one. Nothing gates on this number,
-  // which is kept as a record.
+  // per-turn rate, 5 the per-request counts and a rate's long-prompt tier. All
+  // are additions, so an older build still reads a newer snapshot and a newer
+  // build an older one. Nothing gates on this number, which is kept as a
+  // record.
   version: number;
   updatedMs: number;
   displayId?: string;
