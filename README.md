@@ -42,26 +42,30 @@ Once installed, the extension needs Claude Code to export telemetry to it:
 
 The speedometer shows the **last completed** interaction's tok/s.
 It updates when a turn finishes, not while it is still running, so the figure is stable.
-The overlay and the tab break the latest turn into sections:
+The overlay breaks the latest turn into sections:
 
 - **Speed**: output tok/s (output tokens / total request time).
+- **Model**: model, plus **reasoning effort** (only when the model supports it) and **Fast mode** (only when it is on).
+  A provider namespace is dropped from the id, so `accounts/fireworks/models/glm-5p3` reads as `glm-5p3`.
 - **Tokens**: uncached input, output, cache-write, cache-read.
   Uncached input is the part of each prompt neither read from nor written to the cache, often a few tokens per request.
   "Output" counts thinking and visible text together; Claude Code's telemetry does not report them separately.
 - **Timing**: total request time and API request count.
-- **Cost (estimated)**: spend for the current interaction, today, this week (from Monday), this month, and last month.
+- **Cost (estimated)**: spend for the latest interaction and for today.
+
+The stats tab shows the latest turn's speed above these sections:
+
+- **Cost (estimated)**: spend today, this week (from Sunday), this month, and last month.
   The windows are bucketed by **UTC** calendar day, and the totals accrue from when telemetry was enabled and survive turn pruning.
   An interaction on a model Claude Code cannot price reads as `unpriced` unless you have configured a rate for it, and a total containing one is marked `≥`.
   See [Where the Cost Figures Come From](#where-the-cost-figures-come-from) for how the dollar amounts are computed and what they mean.
-- **Model**: model, plus **reasoning effort** (only when the model supports it) and **Fast mode** (only when it is on).
-  A provider namespace is dropped from the id, so `accounts/fireworks/models/glm-5p3` reads as `glm-5p3`.
-  The tab keeps the full id on hover.
-- **Recent** (tab only): up to the last 200 interactions, one row each, with local time, workspace folder, session id, model and effort, input tokens, output tokens, and speed (tok/s).
-  The table fills the rest of the tab and scrolls within it.
+- **Recent**: up to the last 200 interactions, one row each, with local time, workspace folder, session id, model and effort, input tokens, output tokens, API requests, total request time, speed (tok/s), and cost.
+  The table spans the width of the tab, fills the rest of its height, and scrolls within it, sideways too when the tab is too narrow for every column.
   The input count adds up the whole prompt of every request in the interaction, cache reads and writes included.
-  Cells are abbreviated to keep the columns tight: the time drops the year, the workspace shows only its innermost folder, the model id drops a provider namespace along with the shared `claude-` prefix (a long one is also cut short), and the input count is rounded to three significant figures (`4.25M`).
+  Cells are abbreviated to keep the columns tight: the time drops the year, the workspace shows only its innermost folder, the model id drops a provider namespace (and is cut short where the column is narrow), and the input count is rounded to three significant figures (`4.25M`).
   Hover any of them for the full value.
-- **Workspace** (tab only): the session id and the full directory path. The session id is the name of the session's `~/.claude/projects/.../<id>.jsonl` transcript and the `claude --resume <id>` handle.
+  Hovering also splits the input count into cache reads, cache writes, and uncached tokens, notes **Fast mode** on a model when it was on, and says where a cost that Claude Code did not supply came from.
+  The session id is the start of the name of the session's `~/.claude/projects/.../<id>.jsonl` transcript, which is also its `claude --resume <id>` handle.
 
 A few things to know about the numbers:
 

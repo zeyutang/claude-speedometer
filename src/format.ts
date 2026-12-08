@@ -102,23 +102,13 @@ export function fmtEndpoint(endpoint: string | undefined): string {
 /** A model id as shown in the UI, without the vendor namespace every id from
  *  one provider shares ("accounts/fireworks/models/glm-5p3" -> "glm-5p3"),
  *  which costs more columns than the name itself. The name keeps a `claude-`
- *  prefix ("claude-opus-5[1m]"), which only the Recent table's tight column
- *  drops as well (see {@link fmtModelShort}). Callers pair it with the full id
- *  on hover wherever the two differ and the surface allows one. A degenerate
- *  id that stripping would empty ("vendor/") keeps its full text instead. */
+ *  prefix ("claude-opus-5[1m]"), which tells a Claude model from another
+ *  provider's. Callers pair it with the full id on hover wherever the surface
+ *  allows one. A degenerate id that stripping would empty ("vendor/") keeps
+ *  its full text instead. */
 export function fmtModel(model: string | undefined): string {
   if (!model) return "-";
   return model.slice(model.lastIndexOf("/") + 1) || model;
-}
-
-/** {@link fmtModel} without the `claude-` prefix every Claude id shares
- *  ("claude-opus-5[1m]" -> "opus-5[1m]"), for the Recent table, whose Model
- *  column is budgeted to the short form and where the prefix distinguishes no
- *  row from another. Callers pair it with the full id on hover. A name that
- *  dropping the prefix would empty ("claude-") keeps it instead. */
-export function fmtModelShort(model: string | undefined): string {
-  const name = fmtModel(model);
-  return name.replace(/^claude-/, "") || name;
 }
 
 export function fmtCost(usd: number): string {

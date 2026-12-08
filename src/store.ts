@@ -92,7 +92,8 @@ export class SpeedStore extends EventEmitter {
     return selectRecent(this.current?.turns ?? [], limit);
   }
 
-  /** Cost summed over today / this week (from Monday) / this month, in USD. */
+  /** Cost summed over today / this week (from Sunday) / this month / last
+   *  month, in USD. */
   getCostWindows(nowMs: number): CostWindows {
     return costWindows(
       this.current?.dailyCost,

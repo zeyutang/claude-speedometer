@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-- The Model section of the overlay and the stats tab now keeps the `claude-` prefix of a model id, reading `claude-opus-5-5` rather than `opus-5-5`.
+- The overlay's Model section and the stats tab's Recent table now keep the `claude-` prefix of a model id, reading `claude-opus-5-5` rather than `opus-5-5`.
 - The overlay no longer blinks at regular intervals while it is open.
   It now shows the time of the latest interaction without the "x ago" hint, which the stats tab keeps.
+- The Recent table in the stats tab now spans the width of the tab and adds columns for API requests, total request time, and cost, scrolling sideways when the tab is too narrow for all of them.
+  Hovering a model notes when Fast mode was on, and hovering a cost that Claude Code did not supply says where it came from.
+- The stats tab drops its Tokens, Timing, Model, and Workspace sections and its cost for the latest interaction, whose figures the Recent table now shows.
+- This Week now starts on Sunday rather than Monday.
 
 ## 1.8.9
 

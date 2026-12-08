@@ -1,15 +1,14 @@
 import { randomBytes } from "crypto";
 import * as vscode from "vscode";
 import { BillingService } from "./billing";
+import { PriceTable } from "./pricing";
 import { SpeedStore } from "./store";
 import {
   fmtCostWindow,
-  fmtEffort,
   fmtEndpoint,
   fmtInt,
   fmtIntCompact,
   fmtModel,
-  fmtModelShort,
   fmtPricedCost,
   fmtTime,
   fmtTimestamp,
@@ -36,18 +35,71 @@ import {
 // "(x ago)" hint advances. A redraw that changes nothing sends nothing.
 const REFRESH_MS = 10_000;
 
-// Longest workspace path the Workspace section prints before ellipsizing from
-// the left. Budgeted against the body's 672px content box: the key column
-// collapses to the word "Directory" (~63px) plus the grid's 16px gap, leaving
-// ~590px, which at the ~6.5px a lowercase path averages per character holds
-// well past 80.
-const DIR_MAX_LEN = 80;
-
 // Rows the Recent table holds. It scrolls within whatever height the window
 // leaves it, so this only has to fill the tallest window plausibly in use
 // (some 60 rows in one 2,000px tall) with room to scroll back, while keeping
 // each redraw, which carries every row, small.
 const RECENT_ROWS = 200;
+
+/** One column of the Recent table: (1) its header, (2) whether it holds a
+ *  figure, which right-aligns it, and (3) its width in px, which a column of
+ *  free text leaves out so as to share what the others leave of the
+ *  viewport. */
+interface Column {
+  head: string;
+  num?: boolean;
+  width?: number;
+}
+
+// The Recent table's columns, in the order its rows' cells follow. A width is
+// the column's worst-case content at the table's 12px type, as measured in
+// the macOS system font, plus the 12px gutter that every cell but the last
+// keeps as its padding-right, so that no figure is ever cut short and the
+// figures sit as close together as their worst cases allow. The worst cases
+// are (1) the year-less "MM-DD HH:MM:SS" stamp, (2) an 8-char session, (3) an
+// input count rounded to three significant figures ("28.4M"), (4) a
+// seven-digit output count ("9,999,999"), (5) the Requests header, which is
+// wider than any four-digit count ("9,999") below it, (6) a request time
+// under ten hours ("9h 59min 59sec"), (7) a speed below 1000 ("999.99
+// tok/s"), and (8) a cost below $10,000 ("$9,999.99"). Workspace and Model |
+// Effort, whose text has no such bound, split what the viewport has left,
+// ellipsizing what overflows, with the full text on hover.
+const RECENT_COLUMNS: Column[] = [
+  { head: "When (Local)", width: 106 },
+  { head: "Workspace" },
+  { head: "Session", width: 74 },
+  { head: "Model | Effort" },
+  { head: "Input", num: true, width: 50 },
+  { head: "Output", num: true, width: 74 },
+  { head: "Requests", num: true, width: 68 },
+  { head: "Request Time", num: true, width: 106 },
+  { head: "Speed", num: true, width: 84 },
+  { head: "Cost", num: true, width: 62 },
+];
+
+// The least width a free-text column keeps, its gutter included, which holds
+// either one's header whole and a dozen characters of its text. Where the
+// window cannot spare this and the set widths together, the table stops
+// narrowing and scrolls sideways within its box instead.
+const FLEX_MIN_WIDTH = 92;
+
+const RECENT_MIN_WIDTH = RECENT_COLUMNS.reduce(
+  (sum, c) => sum + (c.width ?? FLEX_MIN_WIDTH),
+  0
+);
+
+// The table's column widths and header row, the same on every redraw.
+const RECENT_HEAD = [
+  "<colgroup>",
+  ...RECENT_COLUMNS.map((c) =>
+    c.width ? `<col style="width:${c.width}px" />` : "<col />"
+  ),
+  "</colgroup><thead><tr>",
+  ...RECENT_COLUMNS.map(
+    (c) => `<th${c.num ? ' class="num"' : ""}>${escapeHtml(c.head)}</th>`
+  ),
+  "</tr></thead>",
+].join("");
 
 export class StatsPanel {
   private panel: vscode.WebviewPanel | undefined;
@@ -147,7 +199,7 @@ export class StatsPanel {
     const cost = this.store.getCostWindows(now);
     const prices = this.billing.prices();
     return latest
-      ? this.renderTurn(viewOf(latest, now, prices), recent, now, cost)
+      ? this.renderTurn(viewOf(latest, now), recent, now, cost, prices)
       : this.renderEmpty();
   }
 
@@ -166,20 +218,18 @@ export class StatsPanel {
     v: TurnView,
     recent: Turn[],
     now: number,
-    cost: CostWindows
+    cost: CostWindows,
+    prices: PriceTable
   ): string {
     const recentRows = recent
       .map((t) => {
-        const rv = viewOf(t, now);
+        const rv = viewOf(t, now, prices);
         const session = rv.sessionId ? rv.sessionId.slice(0, 8) : "-";
-        const model = rv.model ?? "-";
-        // Model column reads e.g. "opus-4-8 | max": the shortened id (see
-        // fmtModelShort) plus the lowercased effort level. The tooltip keeps
-        // the full id.
-        const modelShort = fmtModelShort(rv.model);
+        // Model column reads e.g. "claude-opus-5-5 | max": the id without a
+        // vendor namespace (see fmtModel) plus the lowercased effort level.
+        const name = fmtModel(rv.model);
         const effort = rv.effort ? rv.effort.toLowerCase() : "";
-        const modelCell = effort ? `${modelShort} | ${effort}` : modelShort;
-        const modelTip = effort ? `${model} | ${effort}` : model;
+        const modelCell = effort ? `${name} | ${effort}` : name;
         // Workspace column shows just the innermost folder ("claude-speedometer"),
         // the part that identifies the project; the full path is the tooltip.
         // It falls back to "-" for turns whose transcript could not be read, and
@@ -192,6 +242,10 @@ export class StatsPanel {
         // count and its split between the cache and the uncached remainder.
         const inputCell = fmtIntCompact(rv.totalInputTokens);
         const inputTip = inputBreakdown(rv);
+        // Cost column reads e.g. "$0.81", or "unpriced" where nothing could
+        // put a figure on the interaction. A figure Claude Code did not
+        // supply, or its absence, explains itself on hover.
+        const costTip = costProvenance(rv);
         // The key lets the page match each row to the one it already shows,
         // so rows arriving above leave the rest, and the scroll, in place.
         // Percent-encoding makes the NUL separators safe in an attribute.
@@ -200,10 +254,13 @@ export class StatsPanel {
           <td${tip(fmtTimestamp(rv.lastMs))}>${fmtTimestampShort(rv.lastMs)}</td>
           <td${workspaceTip}>${escapeHtml(workspaceCell)}</td>
           <td>${escapeHtml(session)}</td>
-          <td${tip(modelTip)}>${escapeHtml(modelCell)}</td>
+          <td${tip(modelDetail(rv))}>${escapeHtml(modelCell)}</td>
           <td class="num"${tip(inputTip)}>${inputCell}</td>
           <td class="num">${fmtInt(rv.outputTokens)}</td>
+          <td class="num">${fmtInt(rv.requests)}</td>
+          <td class="num">${fmtTime(rv.totalMs)}</td>
           <td class="num">${fmtTokPerSec(rv.totalTokPerSec)} <span class="unit">tok/s</span></td>
+          <td class="num"${costTip ? tip(costTip) : ""}>${fmtPricedCost(rv.cost)}</td>
         </tr>`;
       })
       .join("");
@@ -222,26 +279,8 @@ export class StatsPanel {
       <div class="hero-sub">Output Tokens (Thinking + Text) / Total Request Time</div>
 
       <hr />
-      <h3>Tokens</h3>
-      ${kv([
-        ["Uncached Input Tokens", fmtInt(v.inputTokens)],
-        ["Output Tokens (Thinking + Text)", fmtInt(v.outputTokens)],
-        ["Cache Write Tokens", fmtInt(v.cacheCreationTokens)],
-        ["Cache Read Tokens", fmtInt(v.cacheReadTokens)],
-      ])}
-
-      <hr />
-      <h3>Timing</h3>
-      ${kv([
-        ["Total Request Time", fmtTime(v.totalMs)],
-        ["Output Tokens / Second", `${fmtTokPerSec(v.totalTokPerSec)} tok/s`],
-        ["API Requests", String(v.requests)],
-      ])}
-
-      <hr />
       <h3>Cost (estimated, UTC-bucketed)</h3>
       ${kv([
-        latestCostRow(v),
         windowRow("Today", cost.today),
         windowRow("This Week", cost.week),
         windowRow("This Month", cost.month),
@@ -249,72 +288,10 @@ export class StatsPanel {
       ])}
 
       <hr />
-      <h3>Model</h3>
-      ${kv([
-        modelRow(v),
-        // Endpoint row appears only for a turn Claude Code could not price
-        // itself, where which endpoint served it is what decides the figure
-        // above. A first-party turn has nothing to disambiguate.
-        ...(v.costBasis === "local" ? [endpointRow(v)] : []),
-        // Effort row appears only when the model reports an effort setting;
-        // models that don't support effort configuration omit the attribute.
-        ...(v.effort
-          ? [["Effort", fmtEffort(v.effort)] as [string, string]]
-          : []),
-        // Fast Mode row appears only when the model supports it and it is on.
-        ...(isFastModeOn(v.speed)
-          ? [["Fast Mode", "On"] as [string, string]]
-          : []),
-      ])}
-
-      <hr />
-      <h3>Workspace</h3>
-      ${kv([
-        ["Session", v.sessionId ? v.sessionId.slice(0, 8) : "-"],
-        v.workspace
-          ? ["Directory", ellipsizeLeft(v.workspace, DIR_MAX_LEN), v.workspace]
-          : ["Directory", "-"],
-      ])}
-
-      <hr />
       <h3>Recent interactions</h3>
       <div class="recent-scroll">
         <table class="recent">
-          <colgroup>
-            <!-- Width budget, in percent of the table (the body's max width,
-                 less the table's scrollbar where scrollbars take room). Every
-                 column is its worst-case content plus one shared 12px gutter
-                 (the cells' padding-right), so the columns sit as close
-                 together as their contents allow and a full row's gaps are
-                 even. Worst cases, measured at this table's 12px type: the
-                 year-less "MM-DD HH:MM:SS" stamp, a 22-character folder name,
-                 an 8-char session, a "haiku-4-5 | medium"-shaped model cell, a
-                 seven-digit output count ("9,999,999", well past what one
-                 interaction reaches), and a speed below 1000 ("999.99 tok/s").
-                 The input count, a sum of every request's whole prompt,
-                 reaches eight digits, so it is rounded to three significant
-                 figures ("28.4M") and shares the output column's width. The
-                 two variable-length cells run over on their rare long values,
-                 ellipsizing in CSS with the full text on hover: a dated model
-                 id ("haiku-4-5-20251001 | medium") and an unusually long
-                 folder name. -->
-            <col style="width:15.5%" />
-            <col style="width:23.5%" />
-            <col style="width:11%" />
-            <col style="width:17.75%" />
-            <col style="width:10.75%" />
-            <col style="width:10.75%" />
-            <col style="width:10.75%" />
-          </colgroup>
-          <thead><tr>
-            <th>When (Local)</th>
-            <th>Workspace</th>
-            <th>Session</th>
-            <th>Model | Effort</th>
-            <th class="num">Input</th>
-            <th class="num">Output</th>
-            <th class="num">Speed</th>
-          </tr></thead>
+          ${RECENT_HEAD}
           <tbody>${recentRows}</tbody>
         </table>
       </div>
@@ -322,88 +299,86 @@ export class StatsPanel {
       a helper call on another model, such as the Haiku call that names a
       session, gets its own row. Input adds up the prompt each of those
       calls sent, cache reads and writes included, with the breakdown on
-      hover. Stats span all Claude Code sessions, not just this window. Cost
-      totals accrue from when telemetry was enabled, and weeks start on
-      Monday. Interactions Claude Code cannot price are costed from
-      configured rates. One with no rate reads "unpriced", and any total that
-      includes it is marked \u2265.</p>`;
+      hover, and Request Time adds up how long each call took. Stats span
+      all Claude Code sessions, not just this window. Cost totals accrue
+      from when telemetry was enabled, and weeks start on Sunday.
+      Interactions Claude Code cannot price are costed from configured rates,
+      and hovering such a cost says where its figure came from. One with no
+      rate reads "unpriced", and any total that includes it is marked
+      \u2265.</p>`;
   }
 }
 
 type KvRow = [string, string] | [string, string, string];
 
-const UNRESOLVED_ENDPOINT_TITLE =
+const UNRESOLVED_ENDPOINT =
   "Claude Code's base URL could not be read from any settings file, from a " +
   "BYOK record, from a provider extension in any open window, or from this " +
-  "window's environment. Add a claudeSpeedometer.providers entry with no " +
-  "endpoint to price these interactions.";
+  "window's environment.";
+
+const UNRESOLVED_ENDPOINT_FIX =
+  "Add a claudeSpeedometer.providers entry with no endpoint to price such " +
+  "interactions.";
 
 const LOWER_BOUND_TITLE =
   "Lower bound: this window contains interactions that have never had a " +
   "configured rate, which contribute nothing to the total.";
-
-/** The latest turn's cost, with hover text saying where the number came from
- *  (or why there is none), so a recomputed, remembered or missing figure
- *  explains itself. */
-function latestCostRow(v: TurnView): KvRow {
-  const label = "Latest Interaction";
-  const value = fmtPricedCost(v.cost);
-  const where = v.endpoint ? fmtEndpoint(v.endpoint) : "an unresolved endpoint";
-  if (v.cost.state === "recomputed") {
-    return [
-      label,
-      value,
-      `Recomputed from the rate that claudeSpeedometer.providers, a BYOK ` +
-        `record or a provider extension declares for ` +
-        `${v.model ?? "this model"} at ${where}. Claude Code's own figure ` +
-        `assumes Anthropic's rates (its default model's, for a model it does ` +
-        `not recognize), so it is discarded.`,
-    ];
-  }
-  if (v.cost.state === "remembered") {
-    return [
-      label,
-      value,
-      `Priced at the rate that last applied to ${v.model ?? "this model"} ` +
-        `at ${where}. No current rate is readable, as when the tool that ` +
-        `wrote a BYOK record has exited or the window whose provider ` +
-        `extension supplied the rate has closed.`,
-    ];
-  }
-  if (v.cost.state === "unpriced") {
-    return [
-      label,
-      value,
-      `No rate configured for ${v.model ?? "this model"} at ${where}, and ` +
-        `Claude Code's own figure is a guess at Anthropic's rate rather than ` +
-        `what this interaction cost. Note the id above is the one the response ` +
-        `reported, which a gateway can resolve away from the one you asked ` +
-        `for; list it under reportedAs if so.`,
-    ];
-  }
-  return [label, value];
-}
 
 function windowRow(label: string, w: CostWindow): KvRow {
   const value = fmtCostWindow(w);
   return w.lowerBound ? [label, value, LOWER_BOUND_TITLE] : [label, value];
 }
 
-/** The model id, hovering to the full form where the display drops a vendor
- *  namespace from it. An id with no namespace shows whole, so its hover would
- *  only repeat it. */
-function modelRow(v: TurnView): KvRow {
-  const value = fmtModel(v.model);
-  return v.model && v.model !== value
-    ? ["Model", value, v.model]
-    : ["Model", value];
+/** Hover text for a Recent row's Model cell: the full id, which the cell
+ *  shows without a vendor namespace and may cut short, with the effort level,
+ *  then a line of its own when fast mode was on. */
+function modelDetail(v: TurnView): string {
+  const id = v.model ?? "-";
+  const full = v.effort ? `${id} | ${v.effort.toLowerCase()}` : id;
+  return isFastModeOn(v.speed) ? `${full}\nFast mode on` : full;
 }
 
-/** The base URL, hovering to the full form the display drops the scheme from,
- *  or to an explanation when there was none to resolve. */
-function endpointRow(v: TurnView): KvRow {
-  const title = v.endpoint ?? UNRESOLVED_ENDPOINT_TITLE;
-  return ["Endpoint", fmtEndpoint(v.endpoint), title];
+/** Hover text for a Recent row's Cost cell, saying where a figure Claude Code
+ *  did not supply came from, or why there is none, so that a recomputed,
+ *  remembered or missing figure explains itself. It names the endpoint the
+ *  interaction went to, which is what decided the figure, and where there was
+ *  none to resolve, says why on a line of its own, adding what would price
+ *  the interaction when nothing did. Claude Code's own figure has nothing to
+ *  explain and gets no hover. */
+function costProvenance(v: TurnView): string | undefined {
+  if (v.cost.state === "upstream") return undefined;
+  const model = v.model ?? "this model";
+  const where = v.endpoint ? fmtEndpoint(v.endpoint) : "an unresolved endpoint";
+  const lines: string[] = [];
+  if (v.cost.state === "recomputed") {
+    lines.push(
+      `Recomputed from the rate that claudeSpeedometer.providers, a BYOK ` +
+        `record or a provider extension declares for ${model} at ${where}. ` +
+        `Claude Code's own figure assumes Anthropic's rates (its default ` +
+        `model's, for a model it does not recognize), so it is discarded.`
+    );
+  } else if (v.cost.state === "remembered") {
+    lines.push(
+      `Priced at the rate that last applied to ${model} at ${where}. No ` +
+        `current rate is readable, as when the tool that wrote a BYOK record ` +
+        `has exited or the window whose provider extension supplied the rate ` +
+        `has closed.`
+    );
+  } else {
+    lines.push(
+      `No rate configured for ${model} at ${where}, and Claude Code's own ` +
+        `figure is a guess at Anthropic's rate rather than what this ` +
+        `interaction cost. The model id is the one the response reported, ` +
+        `which a gateway can resolve away from the one you asked for. If so, ` +
+        `list it under reportedAs.`
+    );
+  }
+  if (!v.endpoint) {
+    const fix =
+      v.cost.state === "unpriced" ? ` ${UNRESOLVED_ENDPOINT_FIX}` : "";
+    lines.push(UNRESOLVED_ENDPOINT + fix);
+  }
+  return lines.join("\n");
 }
 
 /** Hover text for a Recent row's Input cell: the exact count behind the
@@ -428,13 +403,6 @@ function kv(rows: KvRow[]): string {
       )}</div>`;
     })
     .join("")}</div>`;
-}
-
-/** Truncate from the left, keeping the right-most portion, prefixed with "…".
- *  Used for long workspace paths so the most specific folder stays visible. */
-function ellipsizeLeft(s: string, max: number): string {
-  if (s.length <= max) return s;
-  return "…" + s.slice(-(max - 1));
 }
 
 /** The innermost folder of a workspace path ("~/apps/my-project" -> "my-project"),
@@ -694,11 +662,6 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
     font-size: var(--vscode-font-size);
     color: var(--vscode-foreground);
     padding: 12px 16px;
-    /* The Recent table's seven columns at their worst-case content plus a 12px
-       gutter each, which is what sets the panel's width: sized any wider, the
-       table's fixed columns would stretch and reintroduce the dead space
-       between them. */
-    max-width: 672px;
   }
   /* The tab fills the window: the sections above Recent keep their height,
      the Recent table takes the rest and scrolls, and the note sits at the
@@ -727,15 +690,22 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   .hero-num { font-size: 34px; font-weight: 700; line-height: 1; }
   .hero-unit { font-size: 14px; color: var(--vscode-descriptionForeground); }
   .hero-sub { font-size: 12px; color: var(--vscode-descriptionForeground); margin: 0; }
-  .kv { display: grid; grid-template-columns: 1fr auto; row-gap: 5px; column-gap: 16px; }
+  /* Labels and values keep to their own widths, however wide the window, with
+     the values right-aligned in a column wide enough for a five-figure total
+     marked as a lower bound, so that a total gaining a digit moves nothing. */
+  .kv { display: grid; grid-template-columns: max-content minmax(7em, max-content); justify-content: start; row-gap: 5px; column-gap: 24px; }
   .kv .k { color: var(--vscode-descriptionForeground); }
   .kv .v { text-align: right; font-variant-numeric: tabular-nums; }
   /* Grows from nothing into the height the other sections leave, so the page
      itself scrolls only once that falls short of the header and five rows.
      The page script holds the rows in view in place as rows arrive, which
      the browser's own scroll anchoring does not do for this table. */
-  .recent-scroll { flex: 1 1 0px; min-height: 114px; overflow-y: auto; scrollbar-gutter: stable; overflow-anchor: none; container-type: scroll-state; }
-  table.recent { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
+  .recent-scroll { flex: 1 1 0px; min-height: 114px; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; container-type: scroll-state; }
+  /* As wide as the window, its free-text columns taking what the others leave,
+     down to the least width that keeps each of them its header and a dozen
+     characters (see FLEX_MIN_WIDTH), below which it scrolls sideways within
+     its box. */
+  table.recent { width: 100%; min-width: ${RECENT_MIN_WIDTH}px; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
   /* Rows scroll under the header, so it takes the editor background that VS
      Code shows behind the page. */
   table.recent thead { position: sticky; top: 0; background: var(--vscode-editor-background); }
@@ -748,7 +718,7 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   table.recent th, table.recent td { padding: 2px 0; }
   table.recent th:not(:last-child), table.recent td:not(:last-child) { padding-right: 12px; }
   table.recent th.num, table.recent td.num { text-align: right; }
-  table.recent td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.recent th, table.recent td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   table.recent .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
   .note { margin-top: 12px; }
   .empty { text-align: center; padding: 28px 8px; }

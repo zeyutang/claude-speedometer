@@ -181,7 +181,7 @@ export interface CostWindow {
   lowerBound: boolean;
 }
 
-/** Cost (USD) summed over the day, the week (from Monday), the month, and the
+/** Cost (USD) summed over the day, the week (from Sunday), the month, and the
  *  whole of the preceding calendar month. */
 export interface CostWindows {
   today: CostWindow;
@@ -190,7 +190,7 @@ export interface CostWindows {
   lastMonth: CostWindow;
 }
 
-/** Sum a daily-cost ledger into Today / This Week (Monday-start) / This Month /
+/** Sum a daily-cost ledger into Today / This Week (Sunday-start) / This Month /
  *  Last Month, all in UTC. "YYYY-MM-DD" keys order lexically, so range checks
  *  are plain string comparisons. Last Month is the only closed window: bounded
  *  above by the first of this month, it stops growing once the month turns. */
@@ -212,13 +212,14 @@ export function costWindows(
   if (days.size === 0) return out;
   const now = new Date(nowMs);
   const todayKey = utcDayKey(nowMs);
-  const dow = (now.getUTCDay() + 6) % 7; // days since Monday (0 = Monday)
-  const mondayMs = Date.UTC(
+  const dow = now.getUTCDay(); // days since Sunday (0 = Sunday)
+  // A day index below 1 rolls back into the previous month.
+  const sundayMs = Date.UTC(
     now.getUTCFullYear(),
     now.getUTCMonth(),
     now.getUTCDate() - dow
   );
-  const mondayKey = utcDayKey(mondayMs);
+  const sundayKey = utcDayKey(sundayMs);
   const monthKey = utcDayKey(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
   );
@@ -235,7 +236,7 @@ export function costWindows(
     const usd = daily?.[key] ?? 0;
     const lb = unpriced.has(key);
     if (key === todayKey) add(out.today, usd, lb);
-    if (key >= mondayKey) add(out.week, usd, lb);
+    if (key >= sundayKey) add(out.week, usd, lb);
     if (key >= monthKey) add(out.month, usd, lb);
     else if (key >= lastMonthKey) add(out.lastMonth, usd, lb);
   }
