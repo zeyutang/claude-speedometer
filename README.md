@@ -62,7 +62,8 @@ The stats tab shows the latest turn's speed above these sections:
 - **Recent**: up to the last 200 interactions, one row each, with local time, workspace folder, session id, model and effort, input tokens, output tokens, API requests, total request time, speed (tok/s), and cost.
   The table spans the width of the tab, fills the rest of its height, and scrolls within it, sideways too when the tab is too narrow for every column.
   The input count adds up the whole prompt of every request in the interaction, cache reads and writes included.
-  Cells are abbreviated to keep the columns tight: the time drops the year, the workspace shows only its innermost folder, the model id drops a provider namespace (and is cut short where the column is narrow), and the input count is rounded to three significant figures (`4.25M`).
+  In a wide enough tab, columns after it split that count into cache reads, cache writes, and uncached tokens.
+  Cells are abbreviated to keep the columns tight: the time drops the year, the workspace shows only its innermost folder, the model id drops a provider namespace (and is cut short where the column is narrow), and the input count and its parts are rounded to three significant figures (`4.25M`).
   Hover any of them for the full value.
   Hovering also splits the input count into cache reads, cache writes, and uncached tokens, notes **Fast mode** on a model when it was on, and says where a cost that Claude Code did not supply came from.
   The session id is the start of the name of the session's `~/.claude/projects/.../<id>.jsonl` transcript, which is also its `claude --resume <id>` handle.

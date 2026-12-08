@@ -42,13 +42,14 @@ const REFRESH_MS = 10_000;
 const RECENT_ROWS = 200;
 
 /** One column of the Recent table: (1) its header, (2) whether it holds a
- *  figure, which right-aligns it, and (3) its width in px, which a column of
+ *  figure, which right-aligns it, (3) its width in px, which a column of
  *  free text leaves out so as to share what the others leave of the
- *  viewport. */
+ *  viewport, and (4) whether it shows only in a wide table. */
 interface Column {
   head: string;
   num?: boolean;
   width?: number;
+  wide?: boolean;
 }
 
 // The Recent table's columns, in the order its rows' cells follow. A width is
@@ -57,19 +58,25 @@ interface Column {
 // keeps as its padding-right, so that no figure is ever cut short and the
 // figures sit as close together as their worst cases allow. The worst cases
 // are (1) the year-less "MM-DD HH:MM:SS" stamp, (2) an 8-char session, (3) an
-// input count rounded to three significant figures ("28.4M"), (4) a
-// seven-digit output count ("9,999,999"), (5) the Requests header, which is
-// wider than any four-digit count ("9,999") below it, (6) a request time
-// under ten hours ("9h 59min 59sec"), (7) a speed below 1000 ("999.99
-// tok/s"), and (8) a cost below $10,000 ("$9,999.99"). Workspace and Model |
-// Effort, whose text has no such bound, split what the viewport has left,
-// ellipsizing what overflows, with the full text on hover.
+// input count rounded to three significant figures ("28.4M"), (4) the Cache
+// Read, Cache Write and Uncached headers, which are wider than any count
+// rounded that way below them, (5) a seven-digit output count ("9,999,999"),
+// (6) the Requests header, which is wider than any four-digit count ("9,999")
+// below it, (7) a request time under ten hours ("9h 59min 59sec"), (8) a
+// speed below 1000 ("999.99 tok/s"), and (9) a cost below $10,000
+// ("$9,999.99"). Workspace and Model | Effort, whose text has no such bound,
+// split what the viewport has left, ellipsizing what overflows, with the full
+// text on hover. The wide columns split Input as its hover does, and show
+// only where the table can spare them (see RECENT_WIDE_WIDTH).
 const RECENT_COLUMNS: Column[] = [
   { head: "When (Local)", width: 106 },
   { head: "Workspace" },
   { head: "Session", width: 74 },
   { head: "Model | Effort" },
   { head: "Input", num: true, width: 50 },
+  { head: "Cache Read", num: true, width: 82, wide: true },
+  { head: "Cache Write", num: true, width: 84, wide: true },
+  { head: "Uncached", num: true, width: 72, wide: true },
   { head: "Output", num: true, width: 74 },
   { head: "Requests", num: true, width: 68 },
   { head: "Request Time", num: true, width: 106 },
@@ -79,25 +86,44 @@ const RECENT_COLUMNS: Column[] = [
 
 // The least width a free-text column keeps, its gutter included, which holds
 // either one's header whole and a dozen characters of its text. Where the
-// window cannot spare this and the set widths together, the table stops
-// narrowing and scrolls sideways within its box instead.
+// window cannot spare this and the widths set for the columns that always
+// show, the table stops narrowing and scrolls sideways within its box instead.
 const FLEX_MIN_WIDTH = 92;
 
-const RECENT_MIN_WIDTH = RECENT_COLUMNS.reduce(
+// The least width a free-text column keeps while the wide columns show, its
+// gutter included, which holds a model label such as "claude-sonnet-5-5 |
+// medium" (163px) whole. The wide columns repeat what Input's hover gives, so
+// they take only the width that the free-text columns can spare beyond this.
+const FLEX_WIDE_WIDTH = 176;
+
+// The table's least width, below which it scrolls sideways.
+const RECENT_MIN_WIDTH = RECENT_COLUMNS.filter((c) => !c.wide).reduce(
   (sum, c) => sum + (c.width ?? FLEX_MIN_WIDTH),
   0
 );
 
-// The table's column widths and header row, the same on every redraw.
+// The width from which the table shows its wide columns too.
+const RECENT_WIDE_WIDTH = RECENT_COLUMNS.reduce(
+  (sum, c) => sum + (c.width ?? FLEX_WIDE_WIDTH),
+  0
+);
+
+// The table's column widths and header row, the same on every redraw. A wide
+// column's col and header carry the class that hides them until the table is
+// wide, as its cell in each row does.
 const RECENT_HEAD = [
   "<colgroup>",
-  ...RECENT_COLUMNS.map((c) =>
-    c.width ? `<col style="width:${c.width}px" />` : "<col />"
-  ),
+  ...RECENT_COLUMNS.map((c) => {
+    const cls = c.wide ? ' class="wide"' : "";
+    const style = c.width ? ` style="width:${c.width}px"` : "";
+    return `<col${cls}${style} />`;
+  }),
   "</colgroup><thead><tr>",
-  ...RECENT_COLUMNS.map(
-    (c) => `<th${c.num ? ' class="num"' : ""}>${escapeHtml(c.head)}</th>`
-  ),
+  ...RECENT_COLUMNS.map((c) => {
+    const names = [c.num ? "num" : "", c.wide ? "wide" : ""].filter(Boolean);
+    const cls = names.length > 0 ? ` class="${names.join(" ")}"` : "";
+    return `<th${cls}>${escapeHtml(c.head)}</th>`;
+  }),
   "</tr></thead>",
 ].join("");
 
@@ -239,7 +265,8 @@ export class StatsPanel {
         const workspaceTip = workspace ? tip(workspace) : "";
         // Input column reads e.g. "4.25M": every request's whole prompt,
         // summed and rounded (see fmtIntCompact). The tooltip has the exact
-        // count and its split between the cache and the uncached remainder.
+        // count and its split between the cache and the uncached remainder,
+        // which a wide table also shows in the columns after it.
         const inputCell = fmtIntCompact(rv.totalInputTokens);
         const inputTip = inputBreakdown(rv);
         // Cost column reads e.g. "$0.81", or "unpriced" where nothing could
@@ -256,6 +283,9 @@ export class StatsPanel {
           <td>${escapeHtml(session)}</td>
           <td${tip(modelDetail(rv))}>${escapeHtml(modelCell)}</td>
           <td class="num"${tip(inputTip)}>${inputCell}</td>
+          ${inputPartCell(rv.cacheReadTokens)}
+          ${inputPartCell(rv.cacheCreationTokens)}
+          ${inputPartCell(rv.inputTokens)}
           <td class="num">${fmtInt(rv.outputTokens)}</td>
           <td class="num">${fmtInt(rv.requests)}</td>
           <td class="num">${fmtTime(rv.totalMs)}</td>
@@ -299,9 +329,10 @@ export class StatsPanel {
       a helper call on another model, such as the Haiku call that names a
       session, gets its own row. Input adds up the prompt each of those
       calls sent, cache reads and writes included, with the breakdown on
-      hover, and Request Time adds up how long each call took. Stats span
-      all Claude Code sessions, not just this window. Cost totals accrue
-      from when telemetry was enabled, and weeks start on Sunday.
+      hover, and in columns of its own once the tab is wide enough. Request
+      Time adds up how long each call took. Stats span all Claude Code
+      sessions, not just this window. Cost totals accrue from when telemetry
+      was enabled, and weeks start on Sunday.
       Interactions Claude Code cannot price are costed from configured rates,
       and hovering such a cost says where its figure came from. One with no
       rate reads "unpriced", and any total that includes it is marked
@@ -392,6 +423,16 @@ function inputBreakdown(v: TurnView): string {
     `${fmtInt(v.cacheCreationTokens)} cache write`,
     `${fmtInt(v.inputTokens)} uncached`,
   ].join("\n");
+}
+
+/** A Recent row's cell for one part of its Input, in a column that shows only
+ *  in a wide table: rounded as Input is, with the exact count on hover
+ *  wherever the rounding drops digits. */
+function inputPartCell(tokens: number): string {
+  const cell = fmtIntCompact(tokens);
+  const exact = fmtInt(tokens);
+  const hover = cell === exact ? "" : tip(exact);
+  return `<td class="num wide"${hover}>${cell}</td>`;
 }
 
 function kv(rows: KvRow[]): string {
@@ -699,13 +740,22 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   /* Grows from nothing into the height the other sections leave, so the page
      itself scrolls only once that falls short of the header and five rows.
      The page script holds the rows in view in place as rows arrive, which
-     the browser's own scroll anchoring does not do for this table. */
-  .recent-scroll { flex: 1 1 0px; min-height: 114px; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; container-type: scroll-state; }
+     the browser's own scroll anchoring does not do for this table. Its width,
+     which the table fills, decides whether the wide columns show. */
+  .recent-scroll { flex: 1 1 0px; min-height: 114px; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; container-type: inline-size scroll-state; }
   /* As wide as the window, its free-text columns taking what the others leave,
      down to the least width that keeps each of them its header and a dozen
      characters (see FLEX_MIN_WIDTH), below which it scrolls sideways within
      its box. */
   table.recent { width: 100%; min-width: ${RECENT_MIN_WIDTH}px; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
+  /* The wide columns show only where every column fits with each free-text
+     one keeping FLEX_WIDE_WIDTH, a column and its cells hiding together so
+     that no cell shifts into another's column. */
+  table.recent .wide { display: none; }
+  @container (min-width: ${RECENT_WIDE_WIDTH}px) {
+    table.recent col.wide { display: table-column; }
+    table.recent th.wide, table.recent td.wide { display: table-cell; }
+  }
   /* Rows scroll under the header, so it takes the editor background that VS
      Code shows behind the page. */
   table.recent thead { position: sticky; top: 0; background: var(--vscode-editor-background); }

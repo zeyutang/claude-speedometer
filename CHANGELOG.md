@@ -4,6 +4,7 @@
 
 - A rate in a BYOK record or in `claudeSpeedometer.providers` can now carry a `longPrompt` tier for a provider's long-context pricing, charging a request whose prompt passes `abovePromptTokens` the tier's rates on every token, the way Claude Code prices such a tier.
   Each request of an interaction is judged on its own prompt.
+- When the stats tab is wide enough, the Recent table now splits the input count into cache reads, cache writes, and uncached tokens in columns of their own.
 
 ## 1.9.0
 
