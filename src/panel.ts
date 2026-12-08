@@ -99,13 +99,13 @@ const FLEX_WIDE_WIDTH = 176;
 // The table's least width, below which it scrolls sideways.
 const RECENT_MIN_WIDTH = RECENT_COLUMNS.filter((c) => !c.wide).reduce(
   (sum, c) => sum + (c.width ?? FLEX_MIN_WIDTH),
-  0
+  0,
 );
 
 // The width from which the table shows its wide columns too.
 const RECENT_WIDE_WIDTH = RECENT_COLUMNS.reduce(
   (sum, c) => sum + (c.width ?? FLEX_WIDE_WIDTH),
-  0
+  0,
 );
 
 // The table's column widths and header row, the same on every redraw. A wide
@@ -138,7 +138,7 @@ export class StatsPanel {
     private readonly store: SpeedStore,
     private readonly billing: BillingService,
     private readonly extensionUri: vscode.Uri,
-    private readonly onVisibilityChange: (visible: boolean) => void
+    private readonly onVisibilityChange: (visible: boolean) => void,
   ) {
     this.store.on("update", () => this.redraw());
   }
@@ -153,7 +153,7 @@ export class StatsPanel {
       "claudeSpeedometer.stats",
       "Claude Code Speedometer",
       { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
-      { enableScripts: true, retainContextWhenHidden: true }
+      { enableScripts: true, retainContextWhenHidden: true },
     );
     // The tab shows the extension's logo, the same icon.png its listing uses.
     this.panel.iconPath = vscode.Uri.joinPath(this.extensionUri, "icon.png");
@@ -245,7 +245,7 @@ export class StatsPanel {
     recent: Turn[],
     now: number,
     cost: CostWindows,
-    prices: PriceTable
+    prices: PriceTable,
   ): string {
     const recentRows = recent
       .map((t) => {
@@ -309,7 +309,7 @@ export class StatsPanel {
       <div class="hero-sub">Output Tokens (Thinking + Text) / Total Request Time</div>
 
       <hr />
-      <h3>Cost (estimated, UTC-bucketed)</h3>
+      <h3>Cost (UTC-bucketed)</h3>
       ${kv([
         windowRow("Today", cost.today),
         windowRow("This Week", cost.week),
@@ -386,14 +386,14 @@ function costProvenance(v: TurnView): string | undefined {
       `Recomputed from the rate that claudeSpeedometer.providers, a BYOK ` +
         `record or a provider extension declares for ${model} at ${where}. ` +
         `Claude Code's own figure assumes Anthropic's rates (its default ` +
-        `model's, for a model it does not recognize), so it is discarded.`
+        `model's, for a model it does not recognize), so it is discarded.`,
     );
   } else if (v.cost.state === "remembered") {
     lines.push(
       `Priced at the rate that last applied to ${model} at ${where}. No ` +
         `current rate is readable, as when the tool that wrote a BYOK record ` +
         `has exited or the window whose provider extension supplied the rate ` +
-        `has closed.`
+        `has closed.`,
     );
   } else {
     lines.push(
@@ -401,7 +401,7 @@ function costProvenance(v: TurnView): string | undefined {
         `figure is a guess at Anthropic's rate rather than what this ` +
         `interaction cost. The model id is the one the response reported, ` +
         `which a gateway can resolve away from the one you asked for. If so, ` +
-        `list it under reportedAs.`
+        `list it under reportedAs.`,
     );
   }
   if (!v.endpoint) {
@@ -440,7 +440,7 @@ function kv(rows: KvRow[]): string {
     .map(([k, val, title]) => {
       const t = title ? tip(title) : "";
       return `<div class="k">${escapeHtml(k)}</div><div class="v"${t}>${escapeHtml(
-        val
+        val,
       )}</div>`;
     })
     .join("")}</div>`;
