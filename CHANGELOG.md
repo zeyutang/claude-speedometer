@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0
 
 - The overlay's Model section and the stats tab's Recent table now keep the `claude-` prefix of a model id, reading `claude-opus-5-5` rather than `opus-5-5`.
 - The overlay no longer blinks at regular intervals while it is open.
