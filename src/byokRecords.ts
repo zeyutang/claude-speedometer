@@ -43,7 +43,9 @@ import {
 import { isLive } from "./pidFiles";
 import { isWithinDir } from "./workspace";
 
-const RECORDS_DIR = path.join(os.homedir(), ".claude-code-byok");
+/** The drop-in directory, which also holds the web-search record (see
+ *  `./webSearches`). */
+export const RECORDS_DIR = path.join(os.homedir(), ".claude-code-byok");
 
 // How long a record that declares a `updatedMs` stays live. It bounds the one
 // case the pid check cannot, a pid recycled onto an unrelated process. Generous

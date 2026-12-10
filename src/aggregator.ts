@@ -3,6 +3,8 @@ import {
   Attrs,
   Snapshot,
   Turn,
+  WebSearches,
+  bool,
   num,
   selectLatest,
   selectRecent,
@@ -11,16 +13,20 @@ import {
   utcDayKey,
 } from "./types";
 import {
+  ANTHROPIC_DEFAULT_ENDPOINT,
   BillingContext,
   BillingSource,
   NO_BILLING_SOURCE,
+  RequestRoute,
   RequestTokens,
   costBasisFor,
   isFirstPartyEndpoint,
   priceTurn,
   reconcileContext,
   reconcileHistory,
+  reconcileRoute,
 } from "./pricing";
+import { NO_WEB_SEARCHES, WebSearch, WebSearchSource } from "./webSearches";
 import { isWithinDir, resolveWorkspace } from "./workspace";
 
 // Cap on retained turns. The whole set is serialized into state.json on every
@@ -36,6 +42,14 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // 31-day previous month, viewed on the 31st of a 31-day one), so this leaves a
 // full month of headroom. The ledger is a handful of bytes per day regardless.
 const COST_LEDGER_DAYS = 95;
+// The most web-search records held while their requests are awaited. A record
+// whose request never reaches the receiver waits until it is too old to apply.
+const MAX_PENDING_SEARCHES = 2000;
+// The `query_source` of a request Claude Code's WebSearch makes.
+const WEB_SEARCH_SOURCE = "web_search_tool";
+
+/** A row of web searches run on Anthropic's API (see `Turn.webSearch`). */
+type SearchRow = Turn & { webSearch: WebSearches };
 
 /** Parse an ISO-8601 timestamp to epoch ms, or undefined if unparseable. */
 function isoMs(v: string | undefined): number | undefined {
@@ -65,6 +79,13 @@ function isoMs(v: string | undefined): number | undefined {
  * prompt's rows start and complete together, so a helper call on another model
  * never shows up on its own while the prompt it belongs to is still working.
  *
+ * A request that a web-search record names by its id (see `./webSearches`) is
+ * a search a tool ran on Anthropic's API in place of the session's endpoint,
+ * and goes to a row of its own, billed by Anthropic at the recorded figure. A
+ * record read only after its request was taken in moves the request there
+ * from the row that took it in, which keeps every request of Claude Code's
+ * WebSearch by its id for that. Every other request stays where it is.
+ *
  * Emits "update" only when the displayed (finalized) turn changes.
  */
 export class Aggregator extends EventEmitter {
@@ -92,10 +113,16 @@ export class Aggregator extends EventEmitter {
   // Anthropic, mapped to when that was last seen. Shuts the model-id fallback
   // for those directories; see `reconcileHistory`.
   private gatewayWorkspaces = new Map<string, number>();
+  // Web searches read from their record and not yet applied, by request id.
+  // A search's record is usually read before its request reaches the
+  // receiver, the tool that ran it writing as the reply ends while Claude
+  // Code's telemetry waits for its next export, so it is held until then.
+  private pendingSearches = new Map<string, WebSearch>();
 
   constructor(
     private readonly billing: BillingSource = NO_BILLING_SOURCE,
     private readonly retentionDays = 7,
+    private readonly searchLog: WebSearchSource = NO_WEB_SEARCHES,
     private readonly settleMs = 3000
   ) {
     super();
@@ -137,10 +164,27 @@ export class Aggregator extends EventEmitter {
     const workspace = sessionId
       ? resolveWorkspace(sessionId, promptId)
       : undefined;
+    // Every request of a row comes from one Claude Code process, so each
+    // reports the same route, and whichever event reads it speaks for all.
+    const route = routeOf(attrs);
 
-    const turn = this.ensureTurn(promptId, attrs, ts, workspace);
+    // A request that a web-search record names goes to the prompt's row of
+    // searches instead. Its record has usually been written by now, the tool
+    // that ran the search writing it as the reply ends, while Claude Code
+    // exports the request at its next interval.
+    this.readSearches();
+    const search = requestId ? this.pendingSearches.get(requestId) : undefined;
+    const searchRow = search
+      ? this.ensureSearchRow(promptId, search.model, str(attrs, "effort"), ts)
+      : undefined;
+    const turn =
+      searchRow ?? this.ensureTurn(promptId, attrs, ts, workspace, route);
 
-    if (!turn.workspace && workspace) {
+    if (turn.webSearch) {
+      // Billed by Anthropic whatever the session's own configuration says, so
+      // the directory only labels the row.
+      turn.workspace ??= workspace;
+    } else if (!turn.workspace && workspace) {
       // The row was classified before its session's transcript revealed the
       // project directory, so it was classified without whatever base URL that
       // project's own settings file sets. Re-derive now that the file can be
@@ -152,7 +196,7 @@ export class Aggregator extends EventEmitter {
       // the failure this path exists to prevent. Staying local costs the row
       // from its complete token counts, or marks it unpriced.
       turn.workspace = workspace;
-      const ctx = this.contextFor(turn.model, workspace);
+      const ctx = this.contextFor(turn.model, workspace, route);
       if (costBasisFor(turn.model, ctx) === "local") {
         // Whatever was remembered under the earlier reading priced the row as
         // if its requests had gone somewhere they did not.
@@ -183,13 +227,33 @@ export class Aggregator extends EventEmitter {
     turn.cacheReadTokens += tokens[2];
     turn.cacheCreationTokens += tokens[3];
     turn.totalDurationMs += duration;
-    // Only a first-party figure is banked. Anywhere else `cost_usd` is Claude
-    // Code's guess at Anthropic's rate for a model it does not recognize, so the
-    // row keeps its token counts and is priced from them at render time: each
-    // request's as well as their sums, since a long-prompt tier is decided on
-    // the prompt of one request at a time.
-    if (turn.costBasis !== "local") turn.costUsd += num(attrs, "cost_usd") ?? 0;
-    else (turn.requestTokens ??= []).push(tokens);
+    if (search && searchRow) {
+      // Banked at what Anthropic billed for it. Claude Code's own figure prices
+      // the search as a request to the model the request named.
+      this.takeSearch(searchRow, search);
+    } else {
+      // Only a first-party figure is banked. Anywhere else `cost_usd` is Claude
+      // Code's guess at Anthropic's rate for a model it does not recognize, so
+      // the row keeps its token counts and is priced from them at render
+      // time: each request's as well as their sums, since a long-prompt tier
+      // is decided on the prompt of one request at a time.
+      const local = turn.costBasis === "local";
+      const reported = local ? 0 : num(attrs, "cost_usd") ?? 0;
+      turn.costUsd += reported;
+      if (local) (turn.requestTokens ??= []).push(tokens);
+      // A WebSearch request whose record may yet land, kept so that the record
+      // can take it out of this row by its id.
+      if (requestId && str(attrs, "query_source") === WEB_SEARCH_SOURCE) {
+        (turn.searchRequests ??= []).push({
+          id: requestId,
+          tokens,
+          durationMs: duration,
+          costUsd: reported,
+          recorded: local,
+          atMs: ts,
+        });
+      }
+    }
     // Events can arrive out of order within a batch: keep the extremes.
     if (ts > turn.lastMs) turn.lastMs = ts;
     if (ts < turn.startMs) turn.startMs = ts;
@@ -219,8 +283,10 @@ export class Aggregator extends EventEmitter {
   }
 
   /**
-   * The billing context for a request from `workspace`, reconciled against both
-   * the model the event names and what this directory has billed before.
+   * The billing context for a request from `workspace`, reconciled against the
+   * model the event names, then the route Claude Code reports for it, then
+   * what this directory has billed before. The event's own evidence comes
+   * first, being about this request rather than about the directory.
    *
    * Also the one place gateway traffic is recorded, that being a property of the
    * resolved context rather than of what any caller does with it. Recording is
@@ -230,16 +296,22 @@ export class Aggregator extends EventEmitter {
    */
   private contextFor(
     model: string | undefined,
-    workspace: string | undefined
+    workspace: string | undefined,
+    route: RequestRoute
   ): BillingContext {
-    const ctx = reconcileContext(model, this.billing.context(workspace));
+    const ctx = reconcileRoute(
+      model,
+      route,
+      reconcileContext(model, this.billing.context(workspace))
+    );
     if (workspace) {
       if (isFirstPartyEndpoint(ctx.endpoint)) {
         // A resolved Anthropic URL is the one thing that can retire the memory
-        // early, and the fallback can never produce one, so this cannot become
-        // circular. Without it a project moved back to Anthropic would read as
-        // unpriced until its entry aged out. Only the exact directory is
-        // retired, a containing entry being someone else's claim to withdraw.
+        // early, configured or reported by Claude Code, and the fallback can
+        // never produce one, so this cannot become circular. Without it a
+        // project moved back to Anthropic would read as unpriced until its
+        // entry aged out. Only the exact directory is retired, a containing
+        // entry being someone else's claim to withdraw.
         this.gatewayWorkspaces.delete(workspace);
       } else if (costBasisFor(model, ctx) === "local") {
         // Any conclusion of "not Anthropic" counts, an unrecognized model id
@@ -271,7 +343,8 @@ export class Aggregator extends EventEmitter {
     promptId: string,
     attrs: Attrs,
     nowMs: number,
-    workspace: string | undefined
+    workspace: string | undefined,
+    route: RequestRoute
   ): Turn {
     const model = str(attrs, "model");
     const effort = str(attrs, "effort");
@@ -281,9 +354,10 @@ export class Aggregator extends EventEmitter {
       // Where the requests are going is read once, here, and stamped on: it
       // comes from configuration the user can change at any moment, so deriving
       // it later would re-attribute this row the next time they switched. The
-      // answer is reconciled with the model the event names, which is the direct
-      // evidence of what served the request.
-      const ctx = this.contextFor(model, workspace);
+      // answer is reconciled with the model the event names and the route
+      // Claude Code reports, which are the direct evidence of what served the
+      // request.
+      const ctx = this.contextFor(model, workspace, route);
       t = {
         promptId,
         startMs: nowMs,
@@ -321,6 +395,153 @@ export class Aggregator extends EventEmitter {
   }
 
   /**
+   * The prompt's row of web searches run on Anthropic's API under one model
+   * configuration, created on first sight with the session details of `from`.
+   * Its endpoint and basis are fixed, Anthropic having billed every search in
+   * it, and its cost is what each search's record gives (see
+   * {@link takeSearch}).
+   */
+  private ensureSearchRow(
+    promptId: string,
+    model: string,
+    effort: string | undefined,
+    atMs: number,
+    from: Pick<Turn, "sessionId" | "terminalType" | "workspace" | "speed"> = {}
+  ): SearchRow {
+    const webSearch: WebSearches = { requestIds: [], searches: 0 };
+    const key = turnKey({ promptId, model, effort, webSearch });
+    const found = this.turns.get(key);
+    if (isSearchRow(found)) return found;
+    const row: SearchRow = {
+      promptId,
+      startMs: atMs,
+      lastMs: atMs,
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalDurationMs: 0,
+      costUsd: 0,
+      endpoint: ANTHROPIC_DEFAULT_ENDPOINT,
+      costBasis: "upstream",
+      model,
+      effort,
+      webSearch,
+      speed: from.speed,
+      sessionId: from.sessionId,
+      terminalType: from.terminalType,
+      workspace: from.workspace,
+    };
+    this.turns.set(key, row);
+    return row;
+  }
+
+  /** Bank a search on its row at what Anthropic billed for it, and stop
+   *  waiting for its request. The request's counts are added by the caller. */
+  private takeSearch(row: SearchRow, search: WebSearch): void {
+    row.costUsd += search.costUsd;
+    row.webSearch.requestIds.push(search.requestId);
+    row.webSearch.searches += search.searches;
+    this.pendingSearches.delete(search.requestId);
+  }
+
+  /** Take in the web searches recorded since the last read, passing over
+   *  those a row of searches already holds, as every search applied before a
+   *  leader takes over is when it reads the record again, and those too old
+   *  for any retained row to hold their requests. */
+  private readSearches(): void {
+    const fresh = this.searchLog.readNew();
+    if (fresh.length === 0) return;
+    const held = new Set<string>();
+    for (const t of this.turns.values()) {
+      for (const id of t.webSearch?.requestIds ?? []) held.add(id);
+    }
+    const cutoff = this.searchCutoff();
+    for (const search of fresh) {
+      if (held.has(search.requestId) || search.atMs < cutoff) continue;
+      this.pendingSearches.set(search.requestId, search);
+    }
+    this.prunePendingSearches();
+  }
+
+  /**
+   * Apply each web search whose request a row took in before the search's
+   * record was read, as happens to a record landing a moment after its request
+   * is exported, and to history that the leader before this one took in. The
+   * request is found by its id among those the rows keep (see
+   * {@link Turn.searchRequests}), and nothing else.
+   */
+  private applyLateSearches(): void {
+    if (this.pendingSearches.size === 0) return;
+    const rowOf = new Map<string, string>(); // request id -> row key
+    for (const [key, t] of this.turns) {
+      for (const request of t.searchRequests ?? []) rowOf.set(request.id, key);
+    }
+    for (const search of this.pendingSearches.values()) {
+      const key = rowOf.get(search.requestId);
+      if (key !== undefined) this.moveSearch(key, search);
+    }
+  }
+
+  /**
+   * Take a search's request out of the row that took it in, undoing all it
+   * added there, and onto the prompt's row of searches. A row left holding no
+   * request is removed. The prompt's displayed row is then chosen again, the
+   * move having changed what each of its rows output, or removed one.
+   */
+  private moveSearch(key: string, search: WebSearch): void {
+    const row = this.turns.get(key);
+    const requests = row?.searchRequests ?? [];
+    const index = requests.findIndex((r) => r.id === search.requestId);
+    if (!row || index < 0) return;
+    const [request] = requests.splice(index, 1);
+    if (requests.length === 0) delete row.searchRequests;
+    const [input, output, read, write] = request.tokens;
+    row.requests -= 1;
+    row.inputTokens -= input;
+    row.outputTokens -= output;
+    row.cacheReadTokens -= read;
+    row.cacheCreationTokens -= write;
+    row.totalDurationMs -= request.durationMs;
+    if (row.costBasis !== "local") {
+      row.costUsd = Math.max(0, row.costUsd - request.costUsd);
+    }
+    if (request.recorded) {
+      // Any one entry with these counts is this request's, as far as pricing
+      // can tell: entries are priced one at a time, in no order.
+      const recorded = row.requestTokens ?? [];
+      const entry = recorded.findIndex((r) => sameCounts(r, request.tokens));
+      if (entry >= 0) recorded.splice(entry, 1);
+    }
+    if (row.requests <= 0) this.turns.delete(key);
+
+    const target = this.ensureSearchRow(
+      row.promptId,
+      search.model,
+      row.effort,
+      request.atMs,
+      row
+    );
+    target.requests += 1;
+    target.inputTokens += input;
+    target.outputTokens += output;
+    target.cacheReadTokens += read;
+    target.cacheCreationTokens += write;
+    target.totalDurationMs += request.durationMs;
+    if (request.atMs > target.lastMs) target.lastMs = request.atMs;
+    if (request.atMs < target.startMs) target.startMs = request.atMs;
+    this.takeSearch(target, search);
+
+    const shown =
+      this.displayId === key ? row : this.turns.get(this.displayId ?? "");
+    if (shown?.promptId === row.promptId) {
+      const main = this.mainRowOf(row.promptId);
+      this.displayId = main ? turnKey(main) : undefined;
+    }
+  }
+
+  /**
    * Complete a prompt: pick the row to display and notify. A prompt can hold
    * several rows (one per model configuration it used), so the displayed one is
    * whichever produced the most output, which is the agent's own turn: the
@@ -329,15 +550,21 @@ export class Aggregator extends EventEmitter {
    * A prompt that produced no output leaves the display untouched.
    */
   private finalize(promptId: string): void {
+    const main = this.mainRowOf(promptId);
+    if (!main) return;
+    this.displayId = turnKey(main);
+    this.prune();
+    this.emit("update");
+  }
+
+  /** The row of `promptId` that produced the most output, if any did. */
+  private mainRowOf(promptId: string): Turn | undefined {
     let main: Turn | undefined;
     for (const t of this.turns.values()) {
       if (t.promptId !== promptId || t.outputTokens <= 0) continue;
       if (!main || t.outputTokens > main.outputTokens) main = t;
     }
-    if (!main) return;
-    this.displayId = turnKey(main);
-    this.prune();
-    this.emit("update");
+    return main;
   }
 
   private armSettleTimer(scope: string, promptId: string): void {
@@ -470,9 +697,31 @@ export class Aggregator extends EventEmitter {
     }
   }
 
+  /** Drop web-search records that can no longer apply: older than any
+   *  retained row, or past the most held at once, oldest first. */
+  private prunePendingSearches(): void {
+    const cutoff = this.searchCutoff();
+    for (const [id, search] of this.pendingSearches) {
+      if (search.atMs < cutoff) this.pendingSearches.delete(id);
+    }
+    // Held in the order they were recorded, so the first are the oldest.
+    for (const id of this.pendingSearches.keys()) {
+      if (this.pendingSearches.size <= MAX_PENDING_SEARCHES) break;
+      this.pendingSearches.delete(id);
+    }
+  }
+
+  /** The time before which a web search's request is older than every row
+   *  retention keeps, with a day to spare for a prompt that began before the
+   *  cutoff and is retained by its later requests. */
+  private searchCutoff(): number {
+    return Date.now() - (this.retentionDays + 1) * DAY_MS;
+  }
+
   private prune(): void {
     this.pruneDailyCost();
     this.pruneGatewayWorkspaces();
+    this.prunePendingSearches();
     const cutoff = Date.now() - this.retentionDays * DAY_MS;
     // Running prompts, protected as a whole: dropping one row of a prompt that
     // is still accumulating would let its requests be counted again.
@@ -523,13 +772,16 @@ export class Aggregator extends EventEmitter {
   }
 
   /** Serialize current state for publishing to the shared store. Every write
-   *  applies retention, banking first so that a turn's cost reaches the ledger
-   *  before the turn itself can be pruned. */
+   *  applies the web searches whose records have landed since their requests
+   *  were taken in, then applies retention, banking first so that a turn's
+   *  cost reaches the ledger before the turn itself can be pruned. */
   snapshot(): Snapshot {
+    this.readSearches();
+    this.applyLateSearches();
     this.bankTurnsIntoLedger();
     this.prune();
     return {
-      version: 5,
+      version: 6,
       updatedMs: Date.now(),
       displayId: this.displayId,
       turns: [...this.turns.values()],
@@ -577,4 +829,28 @@ export class Aggregator extends EventEmitter {
     this.settleTimers.clear();
     this.seenRequests.clear();
   }
+}
+
+/** True when `t` is a row of web searches. */
+function isSearchRow(t: Turn | undefined): t is SearchRow {
+  return t?.webSearch !== undefined;
+}
+
+/** Where Claude Code reports sending the request an event describes. */
+function routeOf(attrs: Attrs): RequestRoute {
+  return {
+    provider: str(attrs, "anthropic.provider"),
+    customBaseUrl: bool(attrs, "anthropic.custom_base_url"),
+  };
+}
+
+/** True when a row's recorded entry holds the same four counts as `tokens`.
+ *  An entry is checked for shape, a history edited by hand being able to hold
+ *  anything. */
+function sameCounts(entry: unknown, tokens: RequestTokens): boolean {
+  return (
+    Array.isArray(entry) &&
+    entry.length === tokens.length &&
+    entry.every((n, i) => n === tokens[i])
+  );
 }

@@ -70,10 +70,12 @@ interface ProviderAnswer {
  *
  * Claude Code's own precedence is mirrored: a settings file is applied over the
  * process environment unconditionally, and a project file over the user's. Two
- * sources outrank both, being the only ones that can see the fourth
- * configuration route, where the endpoint is injected straight into the Claude
+ * sources outrank both, being the only ones that can name the endpoint on the
+ * fourth configuration route, where it is injected straight into the Claude
  * binary's environment and appears in no file and in no environment this
- * extension host can read:
+ * extension host can read. Claude Code's telemetry reports only whether a
+ * request went to Anthropic's API, which the aggregator applies over all of
+ * these (see `reconcileRoute`):
  *
  * 1. A BYOK record, consulted first because it is the only source scoped to the
  *    *session's own* project directory rather than to whichever window happens

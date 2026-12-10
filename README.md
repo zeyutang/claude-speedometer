@@ -80,21 +80,24 @@ A few things to know about the numbers:
 
 ### Where the Cost Figures Come From
 
-Every interaction is costed in one of three ways, and the tab and overlay show which:
+Every interaction is costed in one of these ways, and the tab and overlay show which:
 
 | Shown as   | The interaction                      | Source of the figure                           |
 | ---------- | ------------------------------------ | ---------------------------------------------- |
 | `$0.81`    | went to Anthropic's API              | Claude Code's own `cost_usd`                   |
 | `$0.02`    | went elsewhere, and you have a rate  | recomputed here from its token counts          |
 | `unpriced` | went elsewhere, and you have no rate | none, and it is never shown as `$0.00` instead |
+| `$0.01` | is a web search a tool ran on Anthropic's API | the cost that tool recorded, see [Web Searches Run on Anthropic's API](#web-searches-run-on-anthropics-api) |
 
 Claude Code computes `cost_usd` client-side, multiplying the token counts the API returns by a pricing table bundled into the CLI.
 When no row in that table matches the model id it does not report nothing: it falls back to the default model's rate, so a request served by another provider arrives priced as Claude.
 This extension therefore ignores that figure for any request it cannot confirm went to Anthropic, and prices the request from your own rates instead.
 Which provider served a request is decided from the base URL, never from the model name, because a gateway can serve a model called `~anthropic/claude-opus-latest` at its own rates.
 With one exception: a base-URL reading that says Anthropic is disbelieved when the model id on the response is not one Anthropic's API has (a provider path like `accounts/fireworks/models/glm-5p3` could never be served by api.anthropic.com), because the id is direct evidence while a configured URL can be stale or describe another window's account.
-Once a project's traffic has been attributed anywhere other than Anthropic, later requests from it are not trusted to Anthropic's rate on the strength of a `claude-` model id alone, so losing the configuration that named your provider leaves them `unpriced` rather than priced as Claude.
-Setting that project's base URL to Anthropic's own clears this, as does a provider extension reporting Anthropic from a window open on the project, provided this extension can ask it (see [Where the Base URL Comes From](#where-the-base-url-comes-from)).
+Claude Code also reports with each request whether it went to Anthropic's API or through a custom base URL, and that report outranks any base URL read from configuration.
+A request it reports sent through a custom base URL is never priced as Claude on the strength of its model id, even when nothing this extension can read names that URL, and one it reports sent to Anthropic's API keeps Claude Code's figure even where your configuration names another provider.
+Once a project's traffic has been attributed anywhere other than Anthropic, later requests from it that Claude Code does not report sending to Anthropic's API are not trusted to Anthropic's rate on the strength of a `claude-` model id alone, so losing the configuration that named your provider leaves them `unpriced` rather than priced as Claude.
+A request reported sent to Anthropic's API clears this, as does setting that project's base URL to Anthropic's own or a provider extension reporting Anthropic from a window open on the project, provided this extension can ask it (see [Where the Base URL Comes From](#where-the-base-url-comes-from)).
 
 In practice:
 
@@ -153,6 +156,7 @@ Each interaction is classified on its own, so a session running one model for yo
 That is the common case on a provider whose guide remaps the task tiers, such as Z.AI putting a flash model on the haiku tier.
 
 Two routes cover a setup where the base URL never lands in a file at all: a shell `export` made in a terminal this window did not inherit, or a tool that sets it on the Claude Code process directly.
+Claude Code's own report says only that such a request went through a custom base URL, never which one, so it reads as `unpriced` until one of these names the URL or a rate is declared with no `endpoint`.
 
 - **A BYOK record** in `~/.claude-code-byok/`, declaring which project directories a provider serves and at what rates. It is the only source scoped to the _session's own_ project directory, so it is read first, and it is what lets this window cost a session it has no configuration for. See [Declaring a Provider This Extension Cannot See](#declaring-a-provider-this-extension-cannot-see).
 - **A `getBillingContext()` export** from an extension in the same extension host as this one.
@@ -228,6 +232,37 @@ A `rate` without the tier prices as before.
 
 **The format carries no credential and has no field for one.**
 An endpoint, its model ids and their rates are all that pricing a turn requires.
+
+#### Web Searches Run on Anthropic's API
+
+A tool serving Claude Code on another provider can answer Claude Code's WebSearch with a search of its own on Anthropic's API, which the provider has no way to run.
+Claude Code reports that request on the session's provider, under the model Anthropic's reply names, so it would read as `unpriced` there or be priced at that provider's rate.
+The tool can append one line per search to `~/.claude-code-byok/web-searches.jsonl`, each a JSON object of this form on a single line:
+
+```json
+{
+  "v": 1,
+  "at": "2026-12-09T18:04:51.207Z",
+  "sessionId": "3f0c6b1e-5d2a-4c8e-9b7f-2a1d4e6f8c90",
+  "filedUnder": "accounts/fireworks/models/glm-5p3",
+  "model": "claude-haiku-5-5",
+  "requestId": "req_011CAbCdEfGhIjKlMnOpQrSt",
+  "usage": {
+    "input_tokens": 11800,
+    "output_tokens": 1250,
+    "cache_read_input_tokens": 0,
+    "cache_creation_input_tokens": 0,
+    "web_search_requests": 1
+  },
+  "costUsd": 0.011805
+}
+```
+
+`requestId` is the `request-id` that Anthropic answered with, which Claude Code's telemetry reports for the same request, and it is the only thing a line is matched on.
+The request it names becomes an interaction of its own on `model`, billed by Anthropic at `costUsd`, while every other request stays as it was.
+A line that lands after its request was recorded still applies, for as long as the interaction is retained.
+A line whose `v` is not 1 is skipped, and nothing changes while the file is absent.
+This extension only reads the file, and a line carries no query, key or account.
 
 ## Settings
 

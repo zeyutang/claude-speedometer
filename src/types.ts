@@ -39,6 +39,11 @@ export interface Turn {
    *  request by request from these. A first-party row keeps none, Claude Code
    *  pricing its requests itself. */
   requestTokens?: RequestTokens[];
+  /** The requests of Claude Code's WebSearch that this row took in while no
+   *  web-search record named them, kept so that a record landing later can
+   *  still take its request out of the row by id. Absent on a row that took
+   *  in none. */
+  searchRequests?: SearchRequest[];
 
   // timing (ms)
   totalDurationMs: number; // sum of per-request duration_ms (wall-clock, incl. retries)
@@ -76,12 +81,48 @@ export interface Turn {
   // identity (part of the key; fixed when the turn is created)
   model?: string;
   effort?: string;
+  /** Set on a row of web searches that a tool ran on Anthropic's API for this
+   *  prompt, in place of the endpoint its session uses (see `./webSearches`).
+   *  Anthropic billed them, so the row's endpoint is Anthropic's, its basis
+   *  is "upstream", and its cost is what the tool recorded for each search,
+   *  never Claude Code's figure, which prices a search as a request to the
+   *  model the request named. Part of the key, so the row never shares a key
+   *  with requests to the session's own endpoint. */
+  webSearch?: WebSearches;
 
   // context (last-write-wins; stable within a turn anyway)
   speed?: string;
   sessionId?: string;
   terminalType?: string;
   workspace?: string; // resolved from session.id -> transcript cwd
+}
+
+/** The searches a row of web searches holds (see {@link Turn.webSearch}). */
+export interface WebSearches {
+  /** Anthropic's id for each search's request, so that none is applied
+   *  twice, whichever window reads its record. */
+  requestIds: string[];
+  /** How many searches those requests ran between them. */
+  searches: number;
+}
+
+/** One request of Claude Code's WebSearch, as the row that took it in holds
+ *  it (see {@link Turn.searchRequests}): what it added to the row, so that
+ *  taking it out leaves the row as if it had never arrived. */
+export interface SearchRequest {
+  /** The request's `request_id`. */
+  id: string;
+  /** Its four token counts. */
+  tokens: RequestTokens;
+  /** Its `duration_ms`. */
+  durationMs: number;
+  /** What it added to the row's `costUsd`, which is Claude Code's figure on an
+   *  upstream row and nothing on one priced locally. */
+  costUsd: number;
+  /** Whether its counts are among the row's `requestTokens`. */
+  recorded: boolean;
+  /** When it was reported, in epoch ms. */
+  atMs: number;
 }
 
 /**
@@ -99,10 +140,14 @@ export interface Turn {
  * exists.
  *
  * NUL separates the parts, a byte none of them can contain, so no two distinct
- * triples ever collide on one key.
+ * triples ever collide on one key. A row of web searches adds a fourth part,
+ * so it never shares a key with a row whose three parts match its own.
  */
-export function turnKey(t: Pick<Turn, "promptId" | "model" | "effort">): string {
-  return `${t.promptId}\u0000${t.model ?? ""}\u0000${t.effort ?? ""}`;
+export function turnKey(
+  t: Pick<Turn, "promptId" | "model" | "effort" | "webSearch">
+): string {
+  const key = `${t.promptId}\u0000${t.model ?? ""}\u0000${t.effort ?? ""}`;
+  return t.webSearch ? `${key}\u0000search` : key;
 }
 
 /** Read a single OTLP AnyValue into a JS primitive. */
@@ -144,14 +189,24 @@ export function str(attrs: Attrs, key: string): string | undefined {
   return v === undefined ? undefined : String(v);
 }
 
+/** A boolean attribute, which an exporter may also spell as the string "true"
+ *  or "false". Any other value reads as absent. */
+export function bool(attrs: Attrs, key: string): boolean | undefined {
+  const v = attrs[key];
+  if (v === true || v === "true") return true;
+  if (v === false || v === "false") return false;
+  return undefined;
+}
+
 /** Serializable shared state written by the leader, read by all windows. */
 export interface Snapshot {
   // 2 adds the per-turn cost basis and the unpriced-day markers below, 3 the
   // remembered per-turn cost and the gateway-directory memory, 4 the remembered
-  // per-turn rate, 5 the per-request counts and a rate's long-prompt tier. All
-  // are additions, so an older build still reads a newer snapshot and a newer
-  // build an older one. Nothing gates on this number, which is kept as a
-  // record.
+  // per-turn rate, 5 the per-request counts and a rate's long-prompt tier, 6
+  // the rows of web searches run on Anthropic's API and the WebSearch requests
+  // a row keeps for a record that lands late. All are additions, so an older
+  // build still reads a newer snapshot and a newer build an older one. Nothing
+  // gates on this number, which is kept as a record.
   version: number;
   updatedMs: number;
   displayId?: string;
@@ -295,6 +350,9 @@ export interface TurnView {
   cost: PricedCost;
   endpoint?: string;
   costBasis?: CostBasis;
+  /** On a row of web searches run on Anthropic's API (see
+   *  {@link Turn.webSearch}), how many searches its requests ran. */
+  webSearches?: number;
   model?: string;
   speed?: string;
   effort?: string;
@@ -336,6 +394,7 @@ export function viewOf(
     cost: priceTurn(t, prices),
     endpoint: t.endpoint,
     costBasis: t.costBasis,
+    webSearches: t.webSearch?.searches,
     model: t.model,
     speed: t.speed,
     effort: t.effort,

@@ -362,11 +362,14 @@ function windowRow(label: string, w: CostWindow): KvRow {
 
 /** Hover text for a Recent row's Model cell: the full id, which the cell
  *  shows without a vendor namespace and may cut short, with the effort level,
- *  then a line of its own when fast mode was on. */
+ *  then a line of its own for each of fast mode being on and the row being
+ *  web searches run on Anthropic's API. */
 function modelDetail(v: TurnView): string {
   const id = v.model ?? "-";
-  const full = v.effort ? `${id} | ${v.effort.toLowerCase()}` : id;
-  return isFastModeOn(v.speed) ? `${full}\nFast mode on` : full;
+  const lines = [v.effort ? `${id} | ${v.effort.toLowerCase()}` : id];
+  if (isFastModeOn(v.speed)) lines.push("Fast mode on");
+  if (v.webSearches !== undefined) lines.push("Web search on Anthropic's API");
+  return lines.join("\n");
 }
 
 /** Hover text for a Recent row's Cost cell, saying where a figure Claude Code
@@ -375,8 +378,22 @@ function modelDetail(v: TurnView): string {
  *  interaction went to, which is what decided the figure, and where there was
  *  none to resolve, says why on a line of its own, adding what would price
  *  the interaction when nothing did. Claude Code's own figure has nothing to
- *  explain and gets no hover. */
+ *  explain and gets no hover, while web searches billed by Anthropic say
+ *  where their figure came from instead. */
 function costProvenance(v: TurnView): string | undefined {
+  if (v.webSearches !== undefined) {
+    const searches =
+      v.webSearches === 1
+        ? "1 web search"
+        : `${fmtInt(v.webSearches)} web searches`;
+    return (
+      `Billed by Anthropic for ${searches} that a tool ran on Anthropic's ` +
+      `API in place of the session's provider, at the cost the tool ` +
+      `recorded in ~/.claude-code-byok/web-searches.jsonl. Claude Code's own ` +
+      `figure would price a search as a request to the model its request ` +
+      `named.`
+    );
+  }
   if (v.cost.state === "upstream") return undefined;
   const model = v.model ?? "this model";
   const where = v.endpoint ? fmtEndpoint(v.endpoint) : "an unresolved endpoint";

@@ -5,10 +5,12 @@
 // window runs the receiver for the whole machine (see `./leader`). Read only
 // there, a provider is heard for its window's sessions just while that window
 // leads, so the same session is attributed one way or another depending on
-// which window bound the port. The difference is not cosmetic: a first-party
-// session in a project that has billed a gateway before has only its provider
-// to vouch for it (see `reconcileHistory` in `./pricing`), and without that it
-// reads as unpriced.
+// which window bound the port. The difference is not cosmetic: a gateway's
+// sessions are priced only from the endpoint and rates their provider names,
+// and where Claude Code does not report a request's route (see
+// `reconcileRoute` in `./pricing`), a first-party session in a project that
+// has billed a gateway before has only its provider to vouch for it (see
+// `reconcileHistory`), and without that it reads as unpriced.
 //
 // So each window writes down what its own provider says, scoped to its own
 // folders, and the reader parses the other windows' files with the BYOK record

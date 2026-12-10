@@ -2,6 +2,7 @@ import { Aggregator } from "./aggregator";
 import { BillingSource, NO_BILLING_SOURCE } from "./pricing";
 import { OtlpReceiver } from "./receiver";
 import { SpeedStore } from "./store";
+import { WebSearchLog } from "./webSearches";
 
 const RETRY_MS = 2500;
 
@@ -67,7 +68,15 @@ export class LeaderManager {
   private async tryBecomeLeader(): Promise<void> {
     if (this.disposed || this.leader) return;
 
-    const agg = new Aggregator(this.billing, this.retentionDays);
+    // A reader of its own, which starts from the beginning of the web-search
+    // record, so that a record the previous leader read but had not yet
+    // applied is not lost. It first reads at the snapshot written on taking
+    // the lead, never on an attempt that fails to bind.
+    const agg = new Aggregator(
+      this.billing,
+      this.retentionDays,
+      new WebSearchLog()
+    );
     // Seed from shared state so history survives a handover.
     const seed = this.store.getSnapshot();
     if (seed) agg.load(seed);

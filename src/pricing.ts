@@ -93,8 +93,10 @@ export interface BillingContext {
   endpoint?: string;
   /**
    * True when a base-URL override was seen anywhere: a Claude Code settings
-   * file, this process's environment, or an armed billing-context provider.
-   * Kept separate from `endpoint` because an override that fails to parse still
+   * file, this process's environment, an armed billing-context provider, or
+   * Claude Code's own report that it sent the request to a custom base URL
+   * (see {@link reconcileRoute}). Kept separate from `endpoint` because an
+   * override that fails to parse, or that is reported without its URL, still
    * rules out the "plain first-party install" reading that the model-only
    * fallback in {@link costBasisFor} depends on.
    */
@@ -111,8 +113,10 @@ export interface BillingContext {
 /**
  * Whether a turn's cost comes from Claude Code or from this extension.
  *
- * - `upstream`: the requests went to first-party Anthropic, so Claude Code's
- *   `cost_usd` is authoritative and is what the turn accumulates.
+ * - `upstream`: the requests went to first-party Anthropic, so the figure
+ *   reported for them is authoritative and is what the turn accumulates:
+ *   Claude Code's `cost_usd`, or for web searches a tool ran on Anthropic's
+ *   API, what the tool recorded (see `Turn.webSearch`).
  * - `local`: the requests went, or may have gone, somewhere else, so the
  *   reported figure is a guess at Anthropic's rate and is discarded. Cost is
  *   recomputed from the turn's token counts at render time.
@@ -233,7 +237,9 @@ export function isFirstPartyEndpoint(endpoint: string | undefined): boolean {
  * extension shipped an update. The residual risk is a gateway that both hides
  * behind process-environment injection and names its model with an exact
  * first-party spelling. {@link costBasisFor} only reaches this test when no
- * override was found anywhere, and a billing-context provider closes even that.
+ * override was found anywhere, and Claude Code's own report of a custom base
+ * URL (see {@link reconcileRoute}) closes even that wherever Claude Code makes
+ * the report, as a billing-context provider does wherever it does not.
  */
 export function isFirstPartyModelId(model: string | undefined): boolean {
   if (!model) return false;
@@ -300,6 +306,98 @@ export function reconcileContext(
   return { ...ctx, endpoint: undefined };
 }
 
+/** Claude Code's `anthropic.provider` for Anthropic's own API, reported
+ *  whatever base URL the requests go to. */
+const FIRST_PARTY_PROVIDER = "firstParty";
+
+/** The one host for which Claude Code reports Anthropic's API as reached
+ *  without a custom base URL. */
+const ANTHROPIC_API_HOST = new URL(ANTHROPIC_DEFAULT_ENDPOINT).hostname;
+
+/**
+ * Where Claude Code reports sending one request: the `anthropic.provider` and
+ * `anthropic.custom_base_url` attributes it puts on every event.
+ *
+ * Every input to a {@link BillingContext} is configuration read from outside
+ * the Claude Code process, which misses a base URL set on the process itself.
+ * These come from the process, so they reach that case too. Either is absent
+ * where Claude Code does not report it, and is then no evidence either way.
+ */
+export interface RequestRoute {
+  /** The API the request was made to: "firstParty" for Anthropic's, whatever
+   *  base URL it went through, and otherwise the cloud platform's ("bedrock",
+   *  "vertex", "foundry"). */
+  provider?: string;
+  /** True when the request went to a host other than its provider's own: for
+   *  "firstParty", any host but api.anthropic.com, whether a settings file
+   *  or the process environment set the base URL naming it. False on that
+   *  host, which an unset or empty base URL also means. */
+  customBaseUrl?: boolean;
+}
+
+/**
+ * Reconcile a resolved billing context with where Claude Code reports sending
+ * the request.
+ *
+ * A request reported as sent to a custom base URL went somewhere other than
+ * Anthropic's API, which is the evidence `overrideSeen` carries: it rules out
+ * the plain first-party reading that the model-id fallback in
+ * {@link costBasisFor} depends on. That closes a gateway serving a
+ * first-party spelling whose base URL is set on the Claude Code process,
+ * where nothing this extension can read names it. A configured claim of
+ * Anthropic's API host is refuted with it, since the request went elsewhere.
+ *
+ * A request reported as sent to Anthropic's API on its own host, under a
+ * first-party model id, went to api.anthropic.com, and that settles its
+ * endpoint wherever configuration names another one or none. A claim naming
+ * another endpoint describes some other process, such as a project's
+ * settings file this session never loaded or a provider's account that did
+ * not start it, so none of it applies, what it says of Claude Code's figure
+ * included. The directory's history is a guess about the very traffic this
+ * report describes, so it gives way too. Only a claim naming no endpoint
+ * keeps its word that the figure is a guess, since it may mean Anthropic's
+ * API under a model Claude Code does not price, and the report says nothing
+ * of the figure.
+ *
+ * Nothing else counts: another provider's default host says nothing about
+ * Anthropic's, and a model id Anthropic's API does not have contradicts the
+ * report rather than being vouched for by it.
+ */
+export function reconcileRoute(
+  model: string | undefined,
+  route: RequestRoute,
+  ctx: BillingContext,
+): BillingContext {
+  if (route.customBaseUrl === true) {
+    return isAnthropicApiHost(ctx.endpoint)
+      ? { ...ctx, endpoint: undefined, overrideSeen: true }
+      : { ...ctx, overrideSeen: true };
+  }
+  if (route.customBaseUrl !== false) return ctx;
+  if (route.provider !== FIRST_PARTY_PROVIDER) return ctx;
+  if (!isFirstPartyModelId(model) || isFirstPartyEndpoint(ctx.endpoint)) {
+    return ctx;
+  }
+  if (ctx.endpoint) {
+    return {
+      endpoint: ANTHROPIC_DEFAULT_ENDPOINT,
+      overrideSeen: ctx.overrideSeen,
+    };
+  }
+  if (ctx.reportedCostIsGuess) return ctx;
+  return { ...ctx, endpoint: ANTHROPIC_DEFAULT_ENDPOINT };
+}
+
+/** True when `endpoint` is on api.anthropic.com, whatever its port or path. */
+function isAnthropicApiHost(endpoint: string | undefined): boolean {
+  if (!endpoint) return false;
+  try {
+    return new URL(endpoint).hostname.toLowerCase() === ANTHROPIC_API_HOST;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Withdraw the model-id fallback from a project directory already known to bill
  * somewhere other than Anthropic.
@@ -309,15 +407,19 @@ export function reconcileContext(
  * never sets a base URL, so their endpoint never resolves, and without it they
  * would read as unpriced. What it cannot see is a gateway that serves a
  * first-party *spelling* and injects its base URL where this extension cannot
- * read it. Lose the BYOK record that named such a gateway and nothing is left to
- * contradict the id, so Claude Code's guess at Anthropic's rate is banked as
- * authoritative, unmarked and looking entirely ordinary.
+ * read it. Claude Code reports such a request as sent to a custom base URL (see
+ * {@link reconcileRoute}), but a version that makes no such report leaves
+ * nothing to contradict the id once the BYOK record that named the gateway is
+ * lost, so Claude Code's guess at Anthropic's rate is banked as authoritative,
+ * unmarked and looking entirely ordinary.
  *
  * Having previously attributed traffic from the same directory to anywhere other
  * than Anthropic closes that. It is evidence of the kind `overrideSeen` already
  * carries, so it is expressed that way rather than as a further branch: what it
  * rules out is the "plain first-party install" reading, and one non-Anthropic
- * request from a directory rules that out for the directory.
+ * request from a directory rules that out for the directory. A request whose
+ * route Claude Code reports has its endpoint settled by that report first, so
+ * this reaches only the requests a report leaves open.
  *
  * Only trust is withdrawn, never an endpoint restored. A project can move to
  * another provider or back to Anthropic, so pricing its traffic at a rate it may
@@ -455,7 +557,7 @@ function judgedParts(usage: RequestUsage): TokenCounts[] {
 }
 
 /** A token count: a finite, non-negative number. */
-function isCount(n: unknown): n is number {
+export function isCount(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n) && n >= 0;
 }
 
@@ -768,7 +870,8 @@ export interface BillingSource {
 }
 
 /** A source that resolves no endpoint and finds no override, leaving every turn
- *  to the model-id fallback. Stands in when no host has been wired in. */
+ *  to the route Claude Code reports for it and the model-id fallback. Stands
+ *  in when no host has been wired in. */
 export const NO_BILLING_SOURCE: BillingSource = {
   context: () => ({ overrideSeen: false }),
   prices: emptyPriceTable,
