@@ -171,11 +171,19 @@ export class Aggregator extends EventEmitter {
     // A request that a web-search record names goes to the prompt's row of
     // searches instead. Its record has usually been written by now, the tool
     // that ran the search writing it as the reply ends, while Claude Code
-    // exports the request at its next interval.
+    // exports the request at its next interval. The row takes the effort level
+    // the record gives, where it gives one, over the event's, which is the
+    // level Claude Code put on its own request rather than the one the search
+    // ran at.
     this.readSearches();
     const search = requestId ? this.pendingSearches.get(requestId) : undefined;
     const searchRow = search
-      ? this.ensureSearchRow(promptId, search.model, str(attrs, "effort"), ts)
+      ? this.ensureSearchRow(
+          promptId,
+          search.model,
+          search.effort ?? str(attrs, "effort"),
+          ts
+        )
       : undefined;
     const turn =
       searchRow ?? this.ensureTurn(promptId, attrs, ts, workspace, route);
@@ -516,10 +524,13 @@ export class Aggregator extends EventEmitter {
     }
     if (row.requests <= 0) this.turns.delete(key);
 
+    // At the record's effort level where it gives one, as in handleEvent, and
+    // otherwise at the event's, which the row that took the request in is
+    // keyed on.
     const target = this.ensureSearchRow(
       row.promptId,
       search.model,
-      row.effort,
+      search.effort ?? row.effort,
       request.atMs,
       row
     );

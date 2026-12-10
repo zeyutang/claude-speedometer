@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.9.2
 
 - A web search that a tool runs on Anthropic's API for a session on another provider, and records in `~/.claude-code-byok/web-searches.jsonl`, now shows as an interaction of its own, billed by Anthropic at the recorded cost, where it read as `unpriced` or at the provider's rate.
+- A web search recorded in `~/.claude-code-byok/web-searches.jsonl` now shows at the effort level its line gives, where it showed the level Claude Code reported for it.
 - An interaction that Claude Code reports sending through a custom base URL, such as an LLM gateway's, now reads as `unpriced` unless you have a rate for it, where a `claude-` model id had it priced as Claude whenever no setting or BYOK record named that URL.
 - An interaction that Claude Code reports sending to Anthropic's API now keeps Claude Code's own cost in a project that has billed another provider before, or whose settings, BYOK record or provider extension name another base URL, where it could read as `unpriced` or at that provider's rate.
 

@@ -246,6 +246,7 @@ The tool can append one line per search to `~/.claude-code-byok/web-searches.jso
   "sessionId": "3f0c6b1e-5d2a-4c8e-9b7f-2a1d4e6f8c90",
   "filedUnder": "accounts/fireworks/models/glm-5p3",
   "model": "claude-haiku-5-5",
+  "effort": "medium",
   "requestId": "req_011CAbCdEfGhIjKlMnOpQrSt",
   "usage": {
     "input_tokens": 11800,
@@ -260,6 +261,7 @@ The tool can append one line per search to `~/.claude-code-byok/web-searches.jso
 
 `requestId` is the `request-id` that Anthropic answered with, which Claude Code's telemetry reports for the same request, and it is the only thing a line is matched on.
 The request it names becomes an interaction of its own on `model`, billed by Anthropic at `costUsd`, while every other request stays as it was.
+`effort`, where a line has it, is the level the tool asked Anthropic for, and labels the interaction in place of the level Claude Code reports, which is the level Claude Code asked of the model it addressed.
 A line that lands after its request was recorded still applies, for as long as the interaction is retained.
 A line whose `v` is not 1 is skipped, and nothing changes while the file is absent.
 This extension only reads the file, and a line carries no query, key or account.

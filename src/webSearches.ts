@@ -18,6 +18,13 @@
 // and the model Claude Code's request named are not read. The file is
 // append-only, read here incrementally and never written, and it holds no
 // query, key or account.
+//
+// A line can also give the effort level the search ran at, as the tool asked
+// Anthropic for it, which then labels the search in place of the `effort`
+// Claude Code reports. That one is the level Claude Code put on its own
+// request, which it sets for the model the request named, while the tool can
+// run the search on another model and at another level, and Anthropic's reply
+// does not report the level.
 
 import * as fs from "fs";
 import * as path from "path";
@@ -41,6 +48,9 @@ export interface WebSearch {
   atMs: number;
   /** The model Anthropic ran the search on, and billed it as. */
   model: string;
+  /** The effort level the search ran at, as the tool asked Anthropic for it,
+   *  where the line gives one. */
+  effort?: string;
   /** How many searches the request ran. */
   searches: number;
   /** What Anthropic billed for the request, in USD. */
@@ -150,7 +160,8 @@ function readRange(
  * than 1, or a line missing what applying it takes, which is its request id,
  * its time, its model and its cost. The token counts that move with the search
  * are the ones its request reported, so the line's own are not read, and a
- * search count that is not one reads as none.
+ * search count that is not one reads as none. An effort level that is missing,
+ * empty or not a string reads as none, and the line applies all the same.
  */
 export function readWebSearch(raw: unknown): WebSearch | undefined {
   if (!raw || typeof raw !== "object") return undefined;
@@ -174,6 +185,7 @@ export function readWebSearch(raw: unknown): WebSearch | undefined {
     requestId,
     atMs,
     model,
+    effort: text(o.effort),
     searches: isCount(searches) ? searches : 0,
     costUsd,
   };

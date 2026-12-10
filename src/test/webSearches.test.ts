@@ -181,8 +181,13 @@ function atMainRate([input, output, read, write]: RequestTokens): number {
 
 const MAIN_COST = atMainRate(MAIN_FIRST.tokens) + atMainRate(MAIN_LAST.tokens);
 
-/** The row a search's record moved to Anthropic, checked whole. */
-function assertSearchRow(snap: Snapshot, durationMs: number): void {
+/** The row a search's record moved to Anthropic, checked whole, at an effort
+ *  level that is by default the one `send` reports every request at. */
+function assertSearchRow(
+  snap: Snapshot,
+  durationMs: number,
+  effort = "high",
+): void {
   const row = rowOf(snap, HAIKU, true);
   assert.ok(row, "no row of searches");
   assert.equal(row.endpoint, ANTHROPIC);
@@ -192,9 +197,30 @@ function assertSearchRow(snap: Snapshot, durationMs: number): void {
   assert.equal(row.requests, 1);
   assert.deepEqual(sumsOf(row), SEARCH_TOKENS);
   assert.equal(row.totalDurationMs, durationMs);
-  assert.equal(row.effort, "high");
+  assert.equal(row.effort, effort);
   assert.equal(row.sessionId, SESSION);
   assert.equal(row.requestTokens, undefined);
+}
+
+/** A prompt's snapshot once the record holds `record`, written before the
+ *  search's request is reported or, if `late`, after it, when the request
+ *  already sits on a row on Fireworks. */
+function snapshotOfSearch(record: string, late: boolean): Snapshot {
+  let snap: Snapshot | undefined;
+  withRecord((file) => {
+    if (!late) fs.writeFileSync(file, record);
+    withAggregator(ON_FIREWORKS, file, (agg) => {
+      send(agg, MAIN_FIRST);
+      send(agg, SEARCH);
+      send(agg, MAIN_LAST);
+      if (late) {
+        assert.equal(rowOf(agg.snapshot(), HAIKU)?.endpoint, FIREWORKS);
+        fs.writeFileSync(file, record);
+      }
+      snap = agg.snapshot();
+    });
+  });
+  return snap!;
 }
 
 test("the reader yields each whole line once, and only lines it knows", () => {
@@ -297,6 +323,25 @@ test("a record landing after its request moves the request to Anthropic", () => 
       assert.deepEqual(after.unpricedDays, []);
     });
   });
+});
+
+test("a record's effort labels its row, whether read before its request or after", () => {
+  for (const late of [false, true]) {
+    const snap = snapshotOfSearch(line(SEARCH.id, { effort: "medium" }), late);
+    assertSearchRow(snap, SEARCH.durationMs!, "medium");
+    assert.equal(rowOf(snap, HAIKU), undefined, "left a row on Fireworks");
+    assert.equal(rowOf(snap, MAIN)?.effort, "high");
+  }
+});
+
+test("a record whose effort is empty or not a string applies at its request's", () => {
+  for (const effort of ["", "  ", 2, null, ["medium"]]) {
+    for (const late of [false, true]) {
+      const snap = snapshotOfSearch(line(SEARCH.id, { effort }), late);
+      assertSearchRow(snap, SEARCH.durationMs!);
+      assert.equal(rowOf(snap, HAIKU), undefined, "left a row on Fireworks");
+    }
+  }
 });
 
 test("a late record takes out its request alone, Claude Code's figure with it", () => {
