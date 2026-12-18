@@ -289,7 +289,7 @@ export class StatsPanel {
           <td class="num">${fmtInt(rv.outputTokens)}</td>
           <td class="num">${fmtInt(rv.requests)}</td>
           <td class="num">${fmtTime(rv.totalMs)}</td>
-          <td class="num">${fmtTokPerSec(rv.totalTokPerSec)} <span class="unit">tok/s</span></td>
+          <td class="num">${speedCell(rv)}</td>
           <td class="num"${costTip ? tip(costTip) : ""}>${fmtPricedCost(rv.cost)}</td>
         </tr>`;
       })
@@ -378,9 +378,10 @@ function modelDetail(v: TurnView): string {
  *  interaction went to, which is what decided the figure, and where there was
  *  none to resolve, says why on a line of its own, adding what would price
  *  the interaction when nothing did. Claude Code's own figure has nothing to
- *  explain and gets no hover, while web searches billed by Anthropic say
- *  where their figure came from instead. */
+ *  explain and gets no hover, while web searches and auto mode checks billed
+ *  by Anthropic say where their figure came from instead. */
 function costProvenance(v: TurnView): string | undefined {
+  if (v.autoModeChecks !== undefined) return checksProvenance(v);
   if (v.webSearches !== undefined) {
     const searches =
       v.webSearches === 1
@@ -427,6 +428,32 @@ function costProvenance(v: TurnView): string | undefined {
     lines.push(UNRESOLVED_ENDPOINT + fix);
   }
   return lines.join("\n");
+}
+
+/** Hover text for the Cost cell of a row of auto mode checks: one line naming
+ *  the record its figure came from, or that some check has none in it. */
+function checksProvenance(v: TurnView): string {
+  const count = v.autoModeChecks ?? 0;
+  const checks =
+    count === 1 ? "1 auto mode check" : `${fmtInt(count)} auto mode checks`;
+  const unpriced = v.unpricedChecks ?? 0;
+  const source =
+    `Billed by Anthropic for ${checks} that a tool ran on Anthropic's API ` +
+    `for a session on another provider`;
+  const record = "~/.claude-code-byok/auto-mode-checks.jsonl";
+  if (unpriced === 0) {
+    return `${source}, at the cost the tool recorded in ${record}.`;
+  }
+  const which = unpriced >= count ? "" : ` for ${fmtInt(unpriced)} of them`;
+  return `${source}, which the tool recorded in ${record} without a cost${which}.`;
+}
+
+/** A Recent row's Speed cell, or "-" where no request time was reported, as
+ *  for a row of auto mode checks, whose record gives none: there the speed is
+ *  unknown rather than nothing. */
+function speedCell(v: TurnView): string {
+  if (v.totalMs <= 0) return "-";
+  return `${fmtTokPerSec(v.totalTokPerSec)} <span class="unit">tok/s</span>`;
 }
 
 /** Hover text for a Recent row's Input cell: the exact count behind the

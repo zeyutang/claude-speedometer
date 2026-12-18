@@ -88,6 +88,7 @@ Every interaction is costed in one of these ways, and the tab and overlay show w
 | `$0.02`    | went elsewhere, and you have a rate  | recomputed here from its token counts          |
 | `unpriced` | went elsewhere, and you have no rate | none, and it is never shown as `$0.00` instead |
 | `$0.01` | is a web search a tool ran on Anthropic's API | the cost that tool recorded, see [Web Searches Run on Anthropic's API](#web-searches-run-on-anthropics-api) |
+| `$0.02` | is an auto mode check a tool ran on Anthropic's API | the cost that tool recorded (`unpriced` where it recorded none), see [Auto Mode Checks Run on Anthropic's API](#auto-mode-checks-run-on-anthropics-api) |
 
 Claude Code computes `cost_usd` client-side, multiplying the token counts the API returns by a pricing table bundled into the CLI.
 When no row in that table matches the model id it does not report nothing: it falls back to the default model's rate, so a request served by another provider arrives priced as Claude.
@@ -265,6 +266,46 @@ The request it names becomes an interaction of its own on `model`, billed by Ant
 A line that lands after its request was recorded still applies, for as long as the interaction is retained.
 A line whose `v` is not 1 is skipped, and nothing changes while the file is absent.
 This extension only reads the file, and a line carries no query, key or account.
+
+#### Auto Mode Checks Run on Anthropic's API
+
+In auto mode, Claude Code asks each request for Anthropic's server-side check of the tool calls in its reply, which a provider serving another model has no way to run.
+A tool serving Claude Code on that provider can run the check on Anthropic's API itself and hand back the verdict, as Anthropic's server does for a Claude model.
+Anthropic bills the tool for that call, while Claude Code makes no request of its own, so its telemetry never reports the check.
+A check sends the conversation so far and can cost about as much as a turn, so without a record its cost would be missing from the turn and from the day's totals.
+The tool can append one line per check to `~/.claude-code-byok/auto-mode-checks.jsonl`, each a JSON object of this form on a single line:
+
+```json
+{
+  "v": 1,
+  "at": "2026-12-17T21:04:51.207Z",
+  "sessionId": "3f0c6b1e-5d2a-4c8e-9b7f-2a1d4e6f8c90",
+  "filedUnder": "gpt-6.2-astra",
+  "model": "claude-opus-5-5",
+  "requestId": "req_011CAbCdEfGhIjKlMnOpQrSt",
+  "outcome": "not_flagged",
+  "usage": {
+    "input_tokens": 2300,
+    "output_tokens": 180,
+    "cache_read_input_tokens": 41200,
+    "cache_creation_input_tokens": 0
+  },
+  "costUsd": 0.02104
+}
+```
+
+`at` is when the check ended, and `sessionId` is the session's id, which Claude Code sends with each request in its `X-Claude-Code-Session-Id` header and reports in its telemetry as `session.id`.
+A check runs while the request whose reply carries its verdict is still open, and Claude Code reports that request only once it has ended, so a line belongs to the interaction of its session's first request to end at or after its `at`.
+The checks of one prompt on one `model` show as an interaction of their own, with a request for each line and the token counts in `usage`, billed by Anthropic at the sum of their `costUsd`, which the cost totals include.
+A line records no duration, so that interaction shows no request time or speed.
+`costUsd` is null where the tool knows no rate for `model`, and such a check still counts its request and tokens, while its interaction reads `unpriced` and any total containing it is marked `≥`.
+`requestId` is Anthropic's `request-id` for the check, or null where the reply gave none, and keeps a line from being counted twice, as `sessionId`, `at` and `model` together do where it is null.
+`filedUnder` (the model of the session's request whose reply carried the verdict), `outcome` (the verdict, or why there was none) and an optional `why` are not read.
+Write each line as its check ends, and it is read before its request is reported.
+A line read only after its request was reported still applies, as long as a request of the same session that ended before the check is still retained.
+A line whose request has not been reported waits for it for as long as interactions are retained.
+A line whose `v` is not 1, or which lacks a usable `at`, `sessionId`, `model` or `usage` object, is skipped, and nothing changes while the file is absent.
+This extension only reads the file, and a line carries no tool input, conversation, key or account.
 
 ## Settings
 

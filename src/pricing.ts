@@ -115,8 +115,9 @@ export interface BillingContext {
  *
  * - `upstream`: the requests went to first-party Anthropic, so the figure
  *   reported for them is authoritative and is what the turn accumulates:
- *   Claude Code's `cost_usd`, or for web searches a tool ran on Anthropic's
- *   API, what the tool recorded (see `Turn.webSearch`).
+ *   Claude Code's `cost_usd`, or for web searches and auto mode checks a tool
+ *   ran on Anthropic's API, what the tool recorded (see `Turn.webSearch` and
+ *   `Turn.autoModeChecks`).
  * - `local`: the requests went, or may have gone, somewhere else, so the
  *   reported figure is a guess at Anthropic's rate and is discarded. Cost is
  *   recomputed from the turn's token counts at render time.
@@ -156,6 +157,9 @@ export interface CostInputs extends TokenCounts {
   requestTokens?: readonly RequestTokens[];
   lastRate?: ModelRate;
   lastPricedUsd?: number;
+  /** On a row of auto mode checks, how many of them the tool that ran them
+   *  recorded no cost for (see `Turn.autoModeChecks`). */
+  autoModeChecks?: { unpriced: number };
 }
 
 /** A turn's cost and where the number came from. `recomputed` carries the rate
@@ -651,6 +655,10 @@ function readRequestTokens(entry: unknown): TokenCounts | undefined {
  * it reaches no turn it did not already price.
  */
 export function priceTurn(t: CostInputs, prices: PriceTable): PricedCost {
+  // Auto mode checks are costed at what the tool that ran them recorded, and
+  // no rate is looked up for them, so one it recorded no cost for leaves the
+  // row without a figure.
+  if ((t.autoModeChecks?.unpriced ?? 0) > 0) return { state: "unpriced" };
   // Absent on snapshots written before cost attribution existed. Those turns
   // were shown at the upstream figure and cannot be re-classified now (the
   // configuration that produced them is gone), so leave them as they read.

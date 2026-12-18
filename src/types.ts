@@ -89,6 +89,16 @@ export interface Turn {
    *  model the request named. Part of the key, so the row never shares a key
    *  with requests to the session's own endpoint. */
   webSearch?: WebSearches;
+  /** Set on a row of auto mode checks that a tool ran on Anthropic's API for
+   *  this prompt, its session's provider having no way to run Anthropic's
+   *  server-side check (see `./autoModeChecks`). No event of Claude Code's
+   *  reports them, each check being a request of the tool's own, so the row
+   *  holds what the tool recorded: a request per check, with its tokens, billed
+   *  by Anthropic at the cost recorded for it. Its endpoint is Anthropic's and
+   *  its basis "upstream", it has no effort level, and it takes no request
+   *  time, the record giving none. Part of the key, so the row never shares a
+   *  key with requests Claude Code reported. */
+  autoModeChecks?: AutoModeChecks;
 
   // context (last-write-wins; stable within a turn anyway)
   speed?: string;
@@ -104,6 +114,18 @@ export interface WebSearches {
   requestIds: string[];
   /** How many searches those requests ran between them. */
   searches: number;
+}
+
+/** The checks a row of auto mode checks holds (see
+ *  {@link Turn.autoModeChecks}). */
+export interface AutoModeChecks {
+  /** Each check's key (see `AutoModeCheck.key`), so that none is counted
+   *  twice, whichever window reads its record. */
+  keys: string[];
+  /** How many of them the tool recorded no cost for. One is enough to leave
+   *  the row without a figure, since a total missing it would read as
+   *  complete. */
+  unpriced: number;
 }
 
 /** One request of Claude Code's WebSearch, as the row that took it in holds
@@ -140,14 +162,19 @@ export interface SearchRequest {
  * exists.
  *
  * NUL separates the parts, a byte none of them can contain, so no two distinct
- * triples ever collide on one key. A row of web searches adds a fourth part,
- * so it never shares a key with a row whose three parts match its own.
+ * triples ever collide on one key. A row of web searches or of auto mode
+ * checks adds a fourth part naming which, so it never shares a key with a row
+ * whose three parts match its own.
  */
 export function turnKey(
-  t: Pick<Turn, "promptId" | "model" | "effort" | "webSearch">
+  t: Pick<
+    Turn,
+    "promptId" | "model" | "effort" | "webSearch" | "autoModeChecks"
+  >
 ): string {
   const key = `${t.promptId}\u0000${t.model ?? ""}\u0000${t.effort ?? ""}`;
-  return t.webSearch ? `${key}\u0000search` : key;
+  const kind = t.webSearch ? "search" : t.autoModeChecks ? "check" : "";
+  return kind ? `${key}\u0000${kind}` : key;
 }
 
 /** Read a single OTLP AnyValue into a JS primitive. */
@@ -204,9 +231,10 @@ export interface Snapshot {
   // remembered per-turn cost and the gateway-directory memory, 4 the remembered
   // per-turn rate, 5 the per-request counts and a rate's long-prompt tier, 6
   // the rows of web searches run on Anthropic's API and the WebSearch requests
-  // a row keeps for a record that lands late. All are additions, so an older
-  // build still reads a newer snapshot and a newer build an older one. Nothing
-  // gates on this number, which is kept as a record.
+  // a row keeps for a record that lands late, 7 the rows of auto mode checks
+  // run on Anthropic's API. All are additions, so an older build still reads a
+  // newer snapshot and a newer build an older one. Nothing gates on this
+  // number, which is kept as a record.
   version: number;
   updatedMs: number;
   displayId?: string;
@@ -321,10 +349,12 @@ export function selectLatest(
   );
 }
 
-/** Most recent turns that produced output, newest first. */
+/** Most recent turns that produced output, newest first, with every row of auto
+ *  mode checks among them: a check that produced none still ran, and its cost
+ *  is in the totals. */
 export function selectRecent(turns: Turn[], limit: number): Turn[] {
   return turns
-    .filter((t) => t.outputTokens > 0)
+    .filter((t) => t.outputTokens > 0 || t.autoModeChecks !== undefined)
     .sort((a, b) => b.lastMs - a.lastMs)
     .slice(0, limit);
 }
@@ -353,6 +383,13 @@ export interface TurnView {
   /** On a row of web searches run on Anthropic's API (see
    *  {@link Turn.webSearch}), how many searches its requests ran. */
   webSearches?: number;
+  /** On a row of auto mode checks run on Anthropic's API (see
+   *  {@link Turn.autoModeChecks}), how many checks it holds, one request
+   *  each. */
+  autoModeChecks?: number;
+  /** On such a row, how many of those checks the tool recorded no cost
+   *  for. */
+  unpricedChecks?: number;
   model?: string;
   speed?: string;
   effort?: string;
@@ -395,6 +432,8 @@ export function viewOf(
     endpoint: t.endpoint,
     costBasis: t.costBasis,
     webSearches: t.webSearch?.searches,
+    autoModeChecks: t.autoModeChecks ? t.requests : undefined,
+    unpricedChecks: t.autoModeChecks?.unpriced,
     model: t.model,
     speed: t.speed,
     effort: t.effort,

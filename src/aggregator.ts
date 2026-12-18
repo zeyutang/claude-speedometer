@@ -1,6 +1,7 @@
 import { EventEmitter } from "events";
 import {
   Attrs,
+  AutoModeChecks,
   Snapshot,
   Turn,
   WebSearches,
@@ -26,15 +27,21 @@ import {
   reconcileHistory,
   reconcileRoute,
 } from "./pricing";
+import {
+  AutoModeCheck,
+  AutoModeCheckSource,
+  NO_AUTO_MODE_CHECKS,
+} from "./autoModeChecks";
 import { NO_WEB_SEARCHES, WebSearch, WebSearchSource } from "./webSearches";
 import { isWithinDir, resolveWorkspace } from "./workspace";
 
 // Cap on retained turns. The whole set is serialized into state.json on every
 // update and re-parsed by each window, so this bounds that file's size: ~1k
 // turn records come to well under a megabyte, plus some 25 bytes for each
-// request of a locally priced turn, which keeps every request's counts.
-// Age-based retention (retentionDays) still applies, so the effective history
-// is whichever limit is reached first.
+// request of a locally priced turn, which keeps every request's counts, and
+// some 30 for each auto mode check, whose key its row keeps. Age-based
+// retention (retentionDays) still applies, so the effective history is
+// whichever limit is reached first.
 const MAX_TURNS = 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // How many days of the daily-cost ledger to keep. Last Month reaches furthest
@@ -42,14 +49,31 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // 31-day previous month, viewed on the 31st of a 31-day one), so this leaves a
 // full month of headroom. The ledger is a handful of bytes per day regardless.
 const COST_LEDGER_DAYS = 95;
-// The most web-search records held while their requests are awaited. A record
-// whose request never reaches the receiver waits until it is too old to apply.
-const MAX_PENDING_SEARCHES = 2000;
+// The most web-search records, and the most auto mode check records, held
+// while their requests are awaited. A record whose request never reaches the
+// receiver waits until it is too old to apply.
+const MAX_PENDING_RECORDS = 2000;
 // The `query_source` of a request Claude Code's WebSearch makes.
 const WEB_SEARCH_SOURCE = "web_search_tool";
 
 /** A row of web searches run on Anthropic's API (see `Turn.webSearch`). */
 type SearchRow = Turn & { webSearch: WebSearches };
+
+/** A row of auto mode checks run on Anthropic's API (see
+ *  `Turn.autoModeChecks`). */
+type CheckRow = Turn & { autoModeChecks: AutoModeChecks };
+
+/** What the retained rows show of one session's requests, for placing an
+ *  auto mode check (see `Aggregator.applyHeldChecks`). */
+interface SessionRequests {
+  /** When the earliest of them ended. */
+  firstMs: number;
+  /** When the latest of them ended. */
+  lastMs: number;
+  /** Per prompt.id, when the prompt's latest request ended, and a row of the
+   *  prompt to take the session's details from. */
+  prompts: Map<string, { lastMs: number; row: Turn }>;
+}
 
 /** Parse an ISO-8601 timestamp to epoch ms, or undefined if unparseable. */
 function isoMs(v: string | undefined): number | undefined {
@@ -86,6 +110,12 @@ function isoMs(v: string | undefined): number | undefined {
  * from the row that took it in, which keeps every request of Claude Code's
  * WebSearch by its id for that. Every other request stays where it is.
  *
+ * An auto mode check that a tool ran on Anthropic's API, and recorded in a
+ * record of its own (see `./autoModeChecks`), is a request no event reports.
+ * It is counted in a row of its own under the prompt of its session's first
+ * request to end at or after the check, the check having run while that
+ * request's reply, which carried its verdict, was still open.
+ *
  * Emits "update" only when the displayed (finalized) turn changes.
  */
 export class Aggregator extends EventEmitter {
@@ -118,11 +148,18 @@ export class Aggregator extends EventEmitter {
   // receiver, the tool that ran it writing as the reply ends while Claude
   // Code's telemetry waits for its next export, so it is held until then.
   private pendingSearches = new Map<string, WebSearch>();
+  // Auto mode checks read from their record and not yet counted, by key. A
+  // check is recorded while the request whose reply carries its verdict is
+  // still open, and Claude Code reports that request only once it has ended,
+  // at its next export, so a check is usually read before the request it
+  // belongs to reaches the receiver, and is held until then.
+  private pendingChecks = new Map<string, AutoModeCheck>();
 
   constructor(
     private readonly billing: BillingSource = NO_BILLING_SOURCE,
     private readonly retentionDays = 7,
     private readonly searchLog: WebSearchSource = NO_WEB_SEARCHES,
+    private readonly checkLog: AutoModeCheckSource = NO_AUTO_MODE_CHECKS,
     private readonly settleMs = 3000
   ) {
     super();
@@ -167,6 +204,13 @@ export class Aggregator extends EventEmitter {
     // Every request of a row comes from one Claude Code process, so each
     // reports the same route, and whichever event reads it speaks for all.
     const route = routeOf(attrs);
+
+    // The auto mode checks of this session that this request is the first of
+    // the session to end at or after, which are counted in its prompt. Settled
+    // before the request is taken in, which would make it a retained request
+    // ending after them.
+    this.readChecks();
+    const dueChecks = sessionId ? this.checksDueAt(sessionId, ts) : [];
 
     // A request that a web-search record names goes to the prompt's row of
     // searches instead. Its record has usually been written by now, the tool
@@ -274,6 +318,7 @@ export class Aggregator extends EventEmitter {
     if (sessionId) turn.sessionId = sessionId;
     const terminal = str(attrs, "terminal.type");
     if (terminal) turn.terminalType = terminal;
+    for (const check of dueChecks) this.applyCheck(promptId, check, turn);
 
     // Within a session, prompts are serial: a new prompt.id means this session's
     // previous prompt finished -> display it. Events from other sessions don't
@@ -470,7 +515,7 @@ export class Aggregator extends EventEmitter {
       if (held.has(search.requestId) || search.atMs < cutoff) continue;
       this.pendingSearches.set(search.requestId, search);
     }
-    this.prunePendingSearches();
+    prunePending(this.pendingSearches, cutoff);
   }
 
   /**
@@ -553,12 +598,165 @@ export class Aggregator extends EventEmitter {
   }
 
   /**
+   * The prompt's row of auto mode checks on the model `check` ran on, created
+   * on first sight with the check's session and the details of `from`, a row
+   * of the same prompt. Its endpoint and basis are fixed, Anthropic having
+   * billed every check in it, and its cost is what each check's record gives
+   * (see {@link applyCheck}).
+   */
+  private ensureCheckRow(
+    promptId: string,
+    check: AutoModeCheck,
+    from: Pick<Turn, "terminalType" | "workspace">
+  ): CheckRow {
+    const autoModeChecks: AutoModeChecks = { keys: [], unpriced: 0 };
+    const key = turnKey({ promptId, model: check.model, autoModeChecks });
+    const found = this.turns.get(key);
+    if (isCheckRow(found)) return found;
+    const row: CheckRow = {
+      promptId,
+      startMs: check.atMs,
+      lastMs: check.atMs,
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      totalDurationMs: 0,
+      costUsd: 0,
+      endpoint: ANTHROPIC_DEFAULT_ENDPOINT,
+      costBasis: "upstream",
+      model: check.model,
+      autoModeChecks,
+      sessionId: check.sessionId,
+      terminalType: from.terminalType,
+      workspace: from.workspace,
+    };
+    this.turns.set(key, row);
+    return row;
+  }
+
+  /** Count a check as a request of its prompt's row of checks on the model it
+   *  ran on, at the cost its tool recorded, and stop holding it. */
+  private applyCheck(
+    promptId: string,
+    check: AutoModeCheck,
+    from: Pick<Turn, "terminalType" | "workspace">
+  ): void {
+    const row = this.ensureCheckRow(promptId, check, from);
+    const [input, output, read, write] = check.tokens;
+    row.requests += 1;
+    row.inputTokens += input;
+    row.outputTokens += output;
+    row.cacheReadTokens += read;
+    row.cacheCreationTokens += write;
+    if (check.costUsd === undefined) row.autoModeChecks.unpriced += 1;
+    else row.costUsd += check.costUsd;
+    row.autoModeChecks.keys.push(check.key);
+    if (check.atMs > row.lastMs) row.lastMs = check.atMs;
+    if (check.atMs < row.startMs) row.startMs = check.atMs;
+    this.pendingChecks.delete(check.key);
+  }
+
+  /** Take in the auto mode checks recorded since the last read, passing over
+   *  those a row of checks already holds, as every check counted before a
+   *  leader takes over is when it reads the record again, and those older
+   *  than the retained history. Each is counted at once where the retained
+   *  rows already hold its request, and held otherwise. */
+  private readChecks(): void {
+    const fresh = this.checkLog.readNew();
+    if (fresh.length === 0) return;
+    const held = new Set<string>();
+    for (const t of this.turns.values()) {
+      for (const key of t.autoModeChecks?.keys ?? []) held.add(key);
+    }
+    const cutoff = this.checkCutoff();
+    for (const check of fresh) {
+      if (held.has(check.key) || check.atMs < cutoff) continue;
+      this.pendingChecks.set(check.key, check);
+    }
+    this.applyHeldChecks();
+    prunePending(this.pendingChecks, cutoff);
+  }
+
+  /**
+   * Count each held check whose request the retained rows already hold. That
+   * is its session's first request to end at or after the check, so it is in
+   * the prompt of the session whose latest request is the earliest to end at
+   * or after the check, a session's prompts following one another.
+   *
+   * The rows are taken to hold it only where they also hold a request of the
+   * session that ended at or before the check. Otherwise the prompt the check
+   * ran in may have been pruned while a later prompt of the session was kept,
+   * which would then be the earliest left, so the check stays held, and is
+   * dropped once too old to count.
+   */
+  private applyHeldChecks(): void {
+    if (this.pendingChecks.size === 0) return;
+    const sessions = this.sessionRequests();
+    for (const check of [...this.pendingChecks.values()]) {
+      const session = sessions.get(check.sessionId);
+      if (!session || session.firstMs > check.atMs) continue;
+      let found: { lastMs: number; row: Turn } | undefined;
+      for (const prompt of session.prompts.values()) {
+        if (prompt.lastMs < check.atMs) continue;
+        if (!found || prompt.lastMs < found.lastMs) found = prompt;
+      }
+      if (found) this.applyCheck(found.row.promptId, check, found.row);
+    }
+  }
+
+  /**
+   * The held checks of `sessionId` whose request is the one ending at `ts`:
+   * those that ended no later than it while no retained request of the
+   * session ended at or after them, which makes it the first to. A check that
+   * a retained request did end after is placed against the retained rows
+   * instead (see {@link applyHeldChecks}).
+   */
+  private checksDueAt(sessionId: string, ts: number): AutoModeCheck[] {
+    const due: AutoModeCheck[] = [];
+    let latest: number | undefined;
+    for (const check of this.pendingChecks.values()) {
+      if (check.sessionId !== sessionId || check.atMs > ts) continue;
+      latest ??= this.sessionRequests().get(sessionId)?.lastMs ?? -Infinity;
+      if (check.atMs > latest) due.push(check);
+    }
+    return due;
+  }
+
+  /** What the retained rows show of each session's requests, by session.id.
+   *  Rows of auto mode checks are left out, holding no request of Claude
+   *  Code's. */
+  private sessionRequests(): Map<string, SessionRequests> {
+    const out = new Map<string, SessionRequests>();
+    for (const t of this.turns.values()) {
+      if (!t.sessionId || t.autoModeChecks) continue;
+      let session = out.get(t.sessionId);
+      if (!session) {
+        session = { firstMs: t.startMs, lastMs: t.lastMs, prompts: new Map() };
+        out.set(t.sessionId, session);
+      }
+      if (t.startMs < session.firstMs) session.firstMs = t.startMs;
+      if (t.lastMs > session.lastMs) session.lastMs = t.lastMs;
+      const prompt = session.prompts.get(t.promptId);
+      if (!prompt) {
+        session.prompts.set(t.promptId, { lastMs: t.lastMs, row: t });
+      } else if (t.lastMs > prompt.lastMs) {
+        prompt.lastMs = t.lastMs;
+      }
+    }
+    return out;
+  }
+
+  /**
    * Complete a prompt: pick the row to display and notify. A prompt can hold
    * several rows (one per model configuration it used), so the displayed one is
    * whichever produced the most output, which is the agent's own turn: the
    * helper calls Claude Code makes alongside it (naming a session, summarizing
    * a tool result) run on small models and emit a fraction of the tokens.
-   * A prompt that produced no output leaves the display untouched.
+   * A row of auto mode checks is never the one, having no request time to
+   * give a speed. A prompt that produced no output leaves the display
+   * untouched.
    */
   private finalize(promptId: string): void {
     const main = this.mainRowOf(promptId);
@@ -568,11 +766,13 @@ export class Aggregator extends EventEmitter {
     this.emit("update");
   }
 
-  /** The row of `promptId` that produced the most output, if any did. */
+  /** The row of `promptId` that produced the most output, if any did, other
+   *  than a row of auto mode checks. */
   private mainRowOf(promptId: string): Turn | undefined {
     let main: Turn | undefined;
     for (const t of this.turns.values()) {
       if (t.promptId !== promptId || t.outputTokens <= 0) continue;
+      if (t.autoModeChecks) continue;
       if (!main || t.outputTokens > main.outputTokens) main = t;
     }
     return main;
@@ -708,20 +908,6 @@ export class Aggregator extends EventEmitter {
     }
   }
 
-  /** Drop web-search records that can no longer apply: older than any
-   *  retained row, or past the most held at once, oldest first. */
-  private prunePendingSearches(): void {
-    const cutoff = this.searchCutoff();
-    for (const [id, search] of this.pendingSearches) {
-      if (search.atMs < cutoff) this.pendingSearches.delete(id);
-    }
-    // Held in the order they were recorded, so the first are the oldest.
-    for (const id of this.pendingSearches.keys()) {
-      if (this.pendingSearches.size <= MAX_PENDING_SEARCHES) break;
-      this.pendingSearches.delete(id);
-    }
-  }
-
   /** The time before which a web search's request is older than every row
    *  retention keeps, with a day to spare for a prompt that began before the
    *  cutoff and is retained by its later requests. */
@@ -729,10 +915,19 @@ export class Aggregator extends EventEmitter {
     return Date.now() - (this.retentionDays + 1) * DAY_MS;
   }
 
+  /** The time before which an auto mode check is older than the retained
+   *  history. A row of checks takes its checks' own times, unlike a row of
+   *  searches, which takes its requests', so no day is spared: a check older
+   *  than this would make a row pruned as soon as it was made. */
+  private checkCutoff(): number {
+    return Date.now() - this.retentionDays * DAY_MS;
+  }
+
   private prune(): void {
     this.pruneDailyCost();
     this.pruneGatewayWorkspaces();
-    this.prunePendingSearches();
+    prunePending(this.pendingSearches, this.searchCutoff());
+    prunePending(this.pendingChecks, this.checkCutoff());
     const cutoff = Date.now() - this.retentionDays * DAY_MS;
     // Running prompts, protected as a whole: dropping one row of a prompt that
     // is still accumulating would let its requests be counted again.
@@ -784,15 +979,18 @@ export class Aggregator extends EventEmitter {
 
   /** Serialize current state for publishing to the shared store. Every write
    *  applies the web searches whose records have landed since their requests
-   *  were taken in, then applies retention, banking first so that a turn's
-   *  cost reaches the ledger before the turn itself can be pruned. */
+   *  were taken in, and counts the auto mode checks recorded since then whose
+   *  requests the retained rows hold, then applies retention, banking first
+   *  so that a turn's cost reaches the ledger before the turn itself can be
+   *  pruned. */
   snapshot(): Snapshot {
     this.readSearches();
     this.applyLateSearches();
+    this.readChecks();
     this.bankTurnsIntoLedger();
     this.prune();
     return {
-      version: 6,
+      version: 7,
       updatedMs: Date.now(),
       displayId: this.displayId,
       turns: [...this.turns.values()],
@@ -845,6 +1043,27 @@ export class Aggregator extends EventEmitter {
 /** True when `t` is a row of web searches. */
 function isSearchRow(t: Turn | undefined): t is SearchRow {
   return t?.webSearch !== undefined;
+}
+
+/** True when `t` is a row of auto mode checks. */
+function isCheckRow(t: Turn | undefined): t is CheckRow {
+  return t?.autoModeChecks !== undefined;
+}
+
+/** Drop the records in `pending` that can no longer apply: those from before
+ *  `cutoff`, then those past the most held at once, oldest first. */
+function prunePending(
+  pending: Map<string, { atMs: number }>,
+  cutoff: number
+): void {
+  for (const [key, record] of pending) {
+    if (record.atMs < cutoff) pending.delete(key);
+  }
+  // Held in the order they were read, so the first are the oldest.
+  for (const key of pending.keys()) {
+    if (pending.size <= MAX_PENDING_RECORDS) break;
+    pending.delete(key);
+  }
 }
 
 /** Where Claude Code reports sending the request an event describes. */

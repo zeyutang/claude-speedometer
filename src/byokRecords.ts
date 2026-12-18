@@ -43,8 +43,9 @@ import {
 import { isLive } from "./pidFiles";
 import { isWithinDir } from "./workspace";
 
-/** The drop-in directory, which also holds the web-search record (see
- *  `./webSearches`). */
+/** The drop-in directory, which also holds the records of web searches and of
+ *  auto mode checks a tool ran on Anthropic's API (see `./webSearches` and
+ *  `./autoModeChecks`). */
 export const RECORDS_DIR = path.join(os.homedir(), ".claude-code-byok");
 
 // How long a record that declares a `updatedMs` stays live. It bounds the one
