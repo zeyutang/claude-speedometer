@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.3
 
 - An auto mode check that a tool runs on Anthropic's API for a session on another provider, and records in `~/.claude-code-byok/auto-mode-checks.jsonl`, now shows as an interaction of its own, billed by Anthropic at the recorded cost, where it was missing from the stats tab and from the cost totals.
 
