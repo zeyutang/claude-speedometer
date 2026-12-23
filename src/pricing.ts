@@ -444,7 +444,7 @@ export function reconcileHistory(
  *
  * The model is looked up under the id the *event* reports, which on a gateway
  * that resolves aliases server-side is not the id that was requested: Fireworks
- * serves `accounts/fireworks/models/glm-5p3` and reports
+ * serves `accounts/fireworks/routers/glm-5p3-fast` and reports
  * `accounts/fireworks/models/glm-5p3` on every streamed request, and Claude Code
  * only streams. That is what `reportedAs` is for, and because the aliases are
  * expanded into keys at parse time this stays a single map lookup.

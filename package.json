@@ -181,7 +181,7 @@
                       "items": {
                         "type": "string"
                       },
-                      "description": "Other model ids this rate also applies to, for a provider that resolves the requested id server-side. Fireworks serves `accounts/fireworks/models/glm-5p3` but reports `accounts/fireworks/models/glm-5p3` on every streamed request, and Claude Code only streams, so without the alias the rate never matches."
+                      "description": "Other model ids this rate also applies to, for a provider that resolves the requested id server-side. Fireworks serves `accounts/fireworks/routers/glm-5p3-fast` but reports `accounts/fireworks/models/glm-5p3` on every streamed request, and Claude Code only streams, so without the alias the rate never matches."
                     }
                   }
                 }
