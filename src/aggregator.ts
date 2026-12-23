@@ -3,15 +3,21 @@ import {
   Attrs,
   AutoModeChecks,
   DaySplit,
+  ROUNDING_USD,
   Snapshot,
   Turn,
   WebSearches,
+  accountsForDay,
+  addSplits,
   addToSplit,
+  bankedSplits,
   bool,
   num,
   selectLatest,
   selectRecent,
+  splitTotal,
   str,
+  subtractSplit,
   turnKey,
   utcDayKey,
 } from "./types";
@@ -145,6 +151,13 @@ export class Aggregator extends EventEmitter {
   // How each of those days falls across its hours, for summing the days of the
   // local time zone. A day whose split was never known has none.
   private daySplits = new Map<string, DaySplit>();
+  // The part of each of those days that is its pruned turns', each counted at
+  // its cost when it was dropped. Kept apart because the day's figure alone
+  // cannot say how much of it is theirs, and nothing else is left of them.
+  private prunedSplits = new Map<string, DaySplit>();
+  // The same where that part has no split, having been banked by a build that
+  // kept none: only what it comes to, and whether an unpriced turn is in it.
+  private unsplitDays = new Map<string, { usd: number; unpriced: boolean }>();
   // Project directories whose traffic has been attributed anywhere other than
   // Anthropic, mapped to when that was last seen. Shuts the model-id fallback
   // for those directories; see `reconcileHistory`.
@@ -799,132 +812,102 @@ export class Aggregator extends EventEmitter {
   }
 
   /**
-   * Fold the retained turns into the daily ledger, banking each UTC day's summed
-   * cost. Cost is derived here rather than at ingest so that a later edit to the
-   * price table reaches history instead of only new turns.
+   * Sum the daily ledger: each UTC day comes to what its retained turns cost
+   * now plus what its pruned ones cost when they were dropped (see
+   * {@link prunedSplits}). Cost is derived here rather than at ingest so that a
+   * later edit to the price table reaches history instead of only new turns.
    *
    * A turn that priced once keeps the rate in {@link Turn.lastRate} and is
    * costed from it for as long as it is retained, so a rate that goes missing
-   * leaves the day's sum where it was. Without that memo a removed
+   * leaves the day where it was. Without that memo a removed
    * `~/.claude-code-byok/` record, or a leadership handover to a window that
-   * cannot see the provider, revalued the day's turns at zero, and the sum is
-   * what every day here is measured against: recomputing took the day's cost
-   * away outright, while ratcheting on max(banked, sum) instead froze the day,
-   * hiding fresh spend behind the gap the missing rate had opened. Only a turn
+   * cannot see the provider, would revalue the day's turns at zero. Only a turn
    * that has never priced contributes nothing, which is a real hole in the
    * total and is what {@link unpricedDays} marks.
    *
-   * Days lying wholly inside the retained history are then recomputed outright,
-   * which lets a corrected rate lower a day as well as raise it. Pruning is a
-   * rolling age cutoff plus an oldest-first size cap, so the oldest retained
-   * turn's own day is the last one that may be missing turns and every day after
-   * it is complete. Earlier days can only rise, via max(banked, sum): their
-   * turns are gone and the banked figure is the only record of them left.
-   * Recomputing from turns rather than adding per event also self-heals, filling
-   * the ledger in from existing history after an upgrade or a leadership
-   * handover.
-   *
-   * A day's split follows its figure: it is the retained turns' own wherever the
-   * figure is their sum, and otherwise the one banked with the figure (see
-   * {@link keepSplit}). It is never settled quarter hour by quarter hour, since
-   * a turn moves to a later one with each request, and the larger of two figures
-   * for each would then count that turn in both.
+   * No day is held at the figure it had before, so a corrected rate lowers a
+   * day as well as raises it, a turn that runs past midnight takes its cost
+   * along to the day it ends on, and a day is no longer marked once its
+   * unpriced turns price. A day still neither falls nor loses its mark as its
+   * turns are pruned, since each leaves its part behind. The earlier figure
+   * could not stand in for those parts: a turn moving to another day lowers the
+   * sum just as one being pruned does, and an unpriced one being pruned does
+   * not lower it at all. Summing from turns rather than adding per event also
+   * self-heals, filling the ledger in from existing history after an upgrade or
+   * a leadership handover.
    */
   private bankTurnsIntoLedger(): void {
     const prices = this.billing.prices();
-    const fromTurns = new Map<string, number>();
-    const splits = new Map<string, DaySplit>();
-    const unpriced = new Set<string>();
-    let oldestMs = Infinity;
+    const retained = new Map<string, DaySplit>();
     for (const t of this.turns.values()) {
-      if (t.lastMs < oldestMs) oldestMs = t.lastMs;
-      const key = utcDayKey(t.lastMs);
       const cost = priceTurn(t, prices);
-      addToSplit(splits, t, cost);
-      if (cost.state === "unpriced") {
-        if (splits.get(key)?.unpriced.length) unpriced.add(key);
-        continue;
-      }
+      addToSplit(retained, t, cost);
+      if (cost.state === "unpriced") continue;
       if (cost.state === "recomputed") t.lastRate = cost.rate;
       if (cost.state !== "upstream") t.lastPricedUsd = cost.usd;
-      if (cost.usd) fromTurns.set(key, (fromTurns.get(key) ?? 0) + cost.usd);
     }
-    // Bounded by the retention cutoff as well as by the oldest retained turn,
-    // because two turns outlive pruning by age (the displayed row and any still
-    // running). Were one of them the oldest, the turn-derived bound alone would
-    // call days complete whose own turns are long gone and zero them out.
-    const cutoffDay = utcDayKey(
-      Date.now() - this.retentionDays * DAY_MS + DAY_MS
-    );
-    let exactFrom: string | undefined;
-    if (Number.isFinite(oldestMs)) {
-      const oldestDay = utcDayKey(oldestMs + DAY_MS);
-      exactFrom = oldestDay > cutoffDay ? oldestDay : cutoffDay;
-    }
-    const days = new Set([
-      ...fromTurns.keys(),
-      ...unpriced,
-      ...this.dailyCost.keys(),
-      ...this.unpricedDays,
-    ]);
-    for (const key of days) {
-      const sum = fromTurns.get(key) ?? 0;
-      const banked = this.dailyCost.get(key) ?? 0;
-      const split = splits.get(key);
-      if (exactFrom !== undefined && key >= exactFrom) {
-        if (sum > 0) this.dailyCost.set(key, sum);
-        else this.dailyCost.delete(key);
-        if (unpriced.has(key)) this.unpricedDays.add(key);
-        else this.unpricedDays.delete(key);
-        if (split) this.daySplits.set(key, split);
-        else this.daySplits.delete(key);
-        continue;
-      }
-      if (sum > banked) this.dailyCost.set(key, sum);
-      if (unpriced.has(key)) {
+    this.dailyCost.clear();
+    this.unpricedDays.clear();
+    this.daySplits.clear();
+    for (const key of new Set([
+      ...this.unsplitDays.keys(),
+      ...this.prunedSplits.keys(),
+      ...retained.keys(),
+    ])) {
+      const split = addSplits(this.prunedSplits.get(key), retained.get(key));
+      const unsplit = this.unsplitDays.get(key);
+      const usd = splitTotal(split) + (unsplit?.usd ?? 0);
+      if (usd > 0) this.dailyCost.set(key, usd);
+      if (split.unpriced.length > 0 || unsplit?.unpriced) {
         this.unpricedDays.add(key);
-      } else if (sum > 0 && sum >= banked) {
-        // Nothing on this day is unpriced any more and its retained turns
-        // account for every dollar banked against it, so whatever once made the
-        // day a lower bound has since priced. Without this the marker set during
-        // a transient gap in the rates would outlive the gap by up to
-        // COST_LEDGER_DAYS, leaving a complete total reading as understated.
-        // Evidence is required rather than assumed: a day with no priced turn
-        // left (sum === 0) keeps its marker, since a cleared one would promise
-        // exactness about a day nothing can still speak for.
-        this.unpricedDays.delete(key);
       }
-      if (split) this.keepSplit(key, split, sum >= banked);
+      if (!unsplit) this.daySplits.set(key, split);
     }
+    this.pruneDailyCost();
   }
 
   /**
-   * Fold the split that its retained turns give a day, some of whose turns may
-   * be gone, into the one banked with it. The dollars are the turns' own while
-   * those come to the day's whole figure (`whole`), and stay as banked once they
-   * do not. An unpriced turn adds nothing to the figure, so losing one does not
-   * show there, and its quarter hour stays marked for as long as the day does.
+   * Seed the part of each day of a snapshot that is its pruned turns', which is
+   * the day less its retained turns, each at what the snapshot counted it at.
    */
-  private keepSplit(key: string, split: DaySplit, whole: boolean): void {
-    const banked = this.daySplits.get(key);
-    const usd = whole ? split.usd : banked?.usd;
-    if (!usd) return; // the figure is from a build that kept no split
-    const marked = this.unpricedDays.has(key) ? banked?.unpriced ?? [] : [];
-    const unpriced = [...new Set([...marked, ...split.unpriced])];
-    this.daySplits.set(key, { usd, unpriced });
+  private seedPrunedDays(snap: Snapshot): void {
+    this.prunedSplits.clear();
+    this.unsplitDays.clear();
+    const retained = bankedSplits(snap.turns);
+    const daily = snap.dailyCost ?? {};
+    const marked = new Set(snap.unpricedDays);
+    for (const key of new Set([...Object.keys(daily), ...marked])) {
+      const turns = retained.get(key) ?? { usd: {}, unpriced: [] };
+      const split = snap.daySplits?.[key];
+      if (split && accountsForDay(snap, key, split)) {
+        const rest = subtractSplit(split, turns);
+        if (splitTotal(rest) > 0 || rest.unpriced.length > 0) {
+          this.prunedSplits.set(key, rest);
+        }
+        continue;
+      }
+      // Banked by a build that kept no split, or changed by hand since.
+      const usd = Math.max(0, (daily[key] ?? 0) - splitTotal(turns));
+      const unpriced = marked.has(key) && turns.unpriced.length === 0;
+      if (usd > ROUNDING_USD || unpriced) {
+        this.unsplitDays.set(key, { usd, unpriced });
+      }
+    }
   }
 
   /** Drop ledger days older than the cost-retention window. */
   private pruneDailyCost(): void {
     const cutoffKey = utcDayKey(Date.now() - COST_LEDGER_DAYS * DAY_MS);
-    for (const key of this.dailyCost.keys()) {
-      if (key < cutoffKey) this.dailyCost.delete(key);
-    }
-    for (const key of this.unpricedDays) {
-      if (key < cutoffKey) this.unpricedDays.delete(key);
-    }
-    for (const key of this.daySplits.keys()) {
-      if (key < cutoffKey) this.daySplits.delete(key);
+    for (const days of [
+      this.dailyCost,
+      this.unpricedDays,
+      this.daySplits,
+      this.prunedSplits,
+      this.unsplitDays,
+    ]) {
+      for (const key of days.keys()) {
+        if (key < cutoffKey) days.delete(key);
+      }
     }
   }
 
@@ -953,8 +936,9 @@ export class Aggregator extends EventEmitter {
     return Date.now() - this.retentionDays * DAY_MS;
   }
 
+  /** Apply retention. Each turn dropped is counted in {@link prunedSplits}, at
+   *  its cost or as unpriced, on the day it ended on. */
   private prune(): void {
-    this.pruneDailyCost();
     this.pruneGatewayWorkspaces();
     prunePending(this.pendingSearches, this.searchCutoff());
     prunePending(this.pendingChecks, this.checkCutoff());
@@ -962,17 +946,22 @@ export class Aggregator extends EventEmitter {
     // Running prompts, protected as a whole: dropping one row of a prompt that
     // is still accumulating would let its requests be counted again.
     const running = new Set(this.runningBySession.values());
+    const prices = this.billing.prices();
+    const drop = (key: string, t: Turn): void => {
+      this.turns.delete(key);
+      addToSplit(this.prunedSplits, t, priceTurn(t, prices));
+    };
     for (const [key, t] of this.turns) {
       // Never drop a running or the displayed turn by age.
       if (running.has(t.promptId) || key === this.displayId) continue;
-      if (t.lastMs < cutoff) this.turns.delete(key);
+      if (t.lastMs < cutoff) drop(key, t);
     }
     // Cap total size, evicting oldest first but never a running/displayed turn.
     while (this.turns.size > MAX_TURNS) {
       let evicted = false;
       for (const [key, t] of this.turns) {
         if (running.has(t.promptId) || key === this.displayId) continue;
-        this.turns.delete(key);
+        drop(key, t);
         evicted = true;
         break;
       }
@@ -1010,20 +999,21 @@ export class Aggregator extends EventEmitter {
   /** Serialize current state for publishing to the shared store. Every write
    *  applies the web searches whose records have landed since their requests
    *  were taken in, and counts the auto mode checks recorded since then whose
-   *  requests the retained rows hold, then applies retention, banking first
-   *  so that a turn's cost reaches the ledger before the turn itself can be
-   *  pruned. */
+   *  requests the retained rows hold, then applies retention and sums the
+   *  ledger, in that order so that the ledger and the turns published with it
+   *  agree on which are pruned (see {@link seedPrunedDays}). */
   snapshot(): Snapshot {
     this.readSearches();
     this.applyLateSearches();
     this.readChecks();
-    this.bankTurnsIntoLedger();
     this.prune();
+    this.bankTurnsIntoLedger();
     return {
       version: 8,
       updatedMs: Date.now(),
       displayId: this.displayId,
-      turns: [...this.turns.values()],
+      // Copied, as in load, so that what each was counted at stays as published.
+      turns: [...this.turns.values()].map((t) => ({ ...t })),
       dailyCost: Object.fromEntries(this.dailyCost),
       unpricedDays: [...this.unpricedDays],
       daySplits: Object.fromEntries(this.daySplits),
@@ -1035,16 +1025,17 @@ export class Aggregator extends EventEmitter {
   load(snap: Snapshot): void {
     this.turns.clear();
     this.seenRequests.clear();
-    for (const t of snap.turns) this.turns.set(turnKey(t), t);
+    // Copied, since pricing a turn here must not change what the snapshot says
+    // it was counted at (see seedPrunedDays): a window following the leader
+    // loads the same one again at every attempt to lead.
+    for (const t of snap.turns) this.turns.set(turnKey(t), { ...t });
     // Re-derive the display key from the turn it points at, so a snapshot
     // written before rows were keyed per model (displayId is a bare prompt.id
     // there) still resolves to the same turn.
     const shown = selectLatest(snap.turns, snap.displayId);
     this.displayId = shown ? turnKey(shown) : undefined;
     this.runningBySession.clear();
-    this.dailyCost = new Map(Object.entries(snap.dailyCost ?? {}));
-    this.unpricedDays = new Set(snap.unpricedDays ?? []);
-    this.daySplits = new Map(Object.entries(snap.daySplits ?? {}));
+    this.seedPrunedDays(snap);
     this.gatewayWorkspaces = new Map(
       Object.entries(snap.gatewayWorkspaces ?? {})
     );
@@ -1061,8 +1052,8 @@ export class Aggregator extends EventEmitter {
     }
     // Seed the ledger from the retained turns too, so an upgrade from a version
     // without the ledger (or a handover) shows history immediately.
-    this.bankTurnsIntoLedger();
     this.prune();
+    this.bankTurnsIntoLedger();
   }
 
   dispose(): void {

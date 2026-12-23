@@ -72,12 +72,13 @@ export interface Turn {
    *  prices a request at a rate that did not apply to it. Retained, and so
    *  reclaimed, with the row, which is as long as anything can re-price it. */
   lastRate?: ModelRate;
-  /** The last cost this row was priced at locally. Superseded by
-   *  {@link lastRate}, which also prices tokens that arrive after it is taken,
-   *  but still written, because a build that predates the rate reads only this
-   *  figure and may yet take over as leader from this state. Never written from
-   *  an upstream figure: that one is Claude Code's, and memoizing it would
-   *  survive the very reclassification that discards it. */
+  /** The last cost this row was priced at locally, which is what the ledger
+   *  last counted it at (see {@link bankedSplits}). For pricing it is
+   *  superseded by {@link lastRate}, which also covers tokens that arrive after
+   *  it is taken, but a build that predates the rate reads only this figure and
+   *  may yet take over as leader from this state. Never written from an
+   *  upstream figure: that one is Claude Code's, and memoizing it would survive
+   *  the very reclassification that discards it. */
   lastPricedUsd?: number;
 
   // identity (part of the key; fixed when the turn is created)
@@ -270,7 +271,10 @@ export interface Snapshot {
 export interface DaySplit {
   /** USD by quarter hour, adding up to the day's figure in `dailyCost`. */
   usd: Record<string, number>;
-  /** The quarter hours of the turns that make the day one of `unpricedDays`. */
+  /** The quarter hours of the turns that make the day one of `unpricedDays`.
+   *  One that holds both a pruned turn and a retained one is listed twice, so
+   *  that the pruned turns' part can be told apart (see
+   *  {@link subtractSplit}). */
   unpriced: string[];
 }
 
@@ -315,20 +319,77 @@ export function addToSplit(
   else if (!split.unpriced.includes(slot)) split.unpriced.push(slot);
 }
 
-/** The splits a snapshot's own turns give its days, for a snapshot written by a
- *  build that kept none. Only a day whose turns come to its banked figure gets
- *  one, since any other has had turns pruned. Each turn is priced as the leader
- *  priced it, at the figure Claude Code gave or the rate the turn remembers. */
-export function splitsFromTurns(snap: Snapshot): Record<string, DaySplit> {
-  const splits = new Map<string, DaySplit>();
-  for (const t of snap.turns ?? []) {
-    addToSplit(splits, t, priceTurn(t, NO_PRICES));
+/** The most that sums of the same costs, added in different orders, are taken
+ *  to differ by. */
+export const ROUNDING_USD = 1e-9;
+
+/** USD that a split adds up to. */
+export function splitTotal(split: DaySplit): number {
+  return Object.values(split.usd).reduce((a, b) => a + b, 0);
+}
+
+/** The sum of two parts of a day. A quarter hour that is unpriced in both is
+ *  listed twice, so that either part can be subtracted again. */
+export function addSplits(
+  a: DaySplit = { usd: {}, unpriced: [] },
+  b: DaySplit = { usd: {}, unpriced: [] }
+): DaySplit {
+  const usd = { ...a.usd };
+  for (const [slot, cost] of Object.entries(b.usd)) {
+    usd[slot] = (usd[slot] ?? 0) + cost;
   }
-  const whole = [...splits].filter(([key, split]) => {
-    const sum = Object.values(split.usd).reduce((a, b) => a + b, 0);
-    // Summed in another order than the leader's, so equal only to rounding.
-    return sum + 1e-9 >= (snap.dailyCost?.[key] ?? 0);
-  });
+  return { usd, unpriced: [...a.unpriced, ...b.unpriced] };
+}
+
+/** What is left of a day once one part of it is subtracted. */
+export function subtractSplit(whole: DaySplit, part: DaySplit): DaySplit {
+  const usd: Record<string, number> = {};
+  for (const [slot, cost] of Object.entries(whole.usd)) {
+    const rest = cost - (part.usd[slot] ?? 0);
+    if (rest > ROUNDING_USD) usd[slot] = rest;
+  }
+  const unpriced = [...whole.unpriced];
+  for (const slot of part.unpriced) {
+    const i = unpriced.indexOf(slot);
+    if (i >= 0) unpriced.splice(i, 1);
+  }
+  return { usd, unpriced };
+}
+
+/** The splits that a snapshot's turns give the days they ended on, each turn at
+ *  what the leader that wrote the snapshot counted it at: the figure Claude
+ *  Code gave, or the one it was last priced at locally. */
+export function bankedSplits(turns: readonly Turn[]): Map<string, DaySplit> {
+  const splits = new Map<string, DaySplit>();
+  for (const t of turns) {
+    const cost = priceTurn(t, NO_PRICES);
+    if (cost.state === "remembered") cost.usd = t.lastPricedUsd ?? cost.usd;
+    addToSplit(splits, t, cost);
+  }
+  return splits;
+}
+
+/** Whether a split accounts for the whole of a snapshot's day: it adds up to
+ *  the day's figure, and has an unpriced quarter hour if and only if the day is
+ *  one of `unpricedDays`. */
+export function accountsForDay(
+  snap: Snapshot,
+  key: string,
+  split: DaySplit
+): boolean {
+  const off = splitTotal(split) - (snap.dailyCost?.[key] ?? 0);
+  const unpriced = snap.unpricedDays?.includes(key) ?? false;
+  const hasUnpriced = split.unpriced.length > 0;
+  return Math.abs(off) <= ROUNDING_USD && hasUnpriced === unpriced;
+}
+
+/** The splits a snapshot's own turns give its days, for a snapshot written by a
+ *  build that kept none. Only a day that its turns account for gets one, since
+ *  any other has had turns pruned. */
+export function splitsFromTurns(snap: Snapshot): Record<string, DaySplit> {
+  const whole = [...bankedSplits(snap.turns ?? [])].filter(([key, split]) =>
+    accountsForDay(snap, key, split)
+  );
   return Object.fromEntries(whole);
 }
 

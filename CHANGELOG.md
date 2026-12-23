@@ -6,6 +6,9 @@
   Most days recorded before this version are known only by their UTC total, and a local total that starts or ends within one is marked `≈`.
 - Today in the overlay now starts at midnight in your current timezone, which its label names (`Today (PST)`), rather than at midnight UTC.
 - The rows of the Recent interactions table now alternate in shade.
+- An interaction that runs past midnight UTC now counts only on the day it ends.
+  What it had cost by midnight could stay on the day before as well, as on the first day of a new history, and so count twice in the week's and month's totals.
+- A total that leaves out an unpriced interaction now stays marked `≥` once that interaction is older than `claudeSpeedometer.retentionDays`, where a later priced one on the same day could clear the mark.
 
 ## 1.9.3
 
