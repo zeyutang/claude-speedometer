@@ -10,11 +10,13 @@ A VS Code status-bar indicator showing the **token throughput and timing of your
 The speedometer, a gauge icon followed by `70.2 tok/s`, sits at the right end of the status bar's left side and updates after every interaction.
 **Hover** it for a quick stats overlay; **click** it to open a full stats tab (click again to close).
 
-## What it looks like
+## What It Looks Like
 
-| ![Hover overlay showing the full stats breakdown](tooltip.png) | ![Stats tab with the full per-interaction breakdown](panel.png) |
-| :------------------------------------------------------------: | :-------------------------------------------------------------: |
-|          _Hover the speedometer for a quick overlay_           |                _Click it for the full stats tab_                |
+The pictures show sample data.
+
+<img src="tooltip.png" alt="The overlay above the speedometer, with the latest interaction's speed, model, tokens, timing, and cost" width="440">
+
+![The stats tab, with the latest speed, cost totals, and a table of recent interactions](panel.png)
 
 ## Setup
 

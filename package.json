@@ -201,11 +201,15 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "vscode:prepublish": "npm run compile",
-    "test": "npm run compile && node --test out/test/"
+    "test": "npm run compile && node --test out/test/",
+    "mockups": "npm run compile && node out/mockups/index.js",
+    "preversion": "npm run mockups && git add tooltip.png panel.png"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
     "@types/vscode": "^1.85.0",
+    "@vscode/codicons": "^0.0.46-24",
+    "marked": "^18.4.4",
     "typescript": "^5.4.0"
   }
 }

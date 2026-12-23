@@ -1,0 +1,21 @@
+// The README's pictures: that the extension still draws into them, so that a
+// change to how it draws which they cannot follow fails here rather than at the
+// version bump that takes them again.
+
+import { test } from "node:test";
+import * as assert from "node:assert/strict";
+import { drawDisplays } from "../mockups/draw";
+import { overlayPage, tabPage } from "../mockups/pages";
+import { LISTED_COUNT } from "../mockups/sample";
+
+test("the README's pictures show the sample as the extension draws it", async () => {
+  const displays = await drawDisplays();
+  // Each refuses an icon or a theme color that it would draw wrong.
+  assert.match(overlayPage(displays), /<h2>70\.20 tok\/s<\/h2>/);
+  assert.match(tabPage(displays), /<iframe srcdoc="/);
+
+  const { html } = displays.tab.webview;
+  assert.equal(html.match(/<tr data-key=/g)?.length, LISTED_COUNT);
+  assert.match(html, /Local \(PST\)/);
+  assert.doesNotMatch(html, />unpriced</);
+});
