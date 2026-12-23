@@ -87,9 +87,21 @@ export function fmtPricedCost(c: PricedCost): string {
 }
 
 /** A window total, prefixed with the greater-or-equal sign when it leaves out
- *  interactions nothing could price. */
+ *  interactions nothing could price, or with the almost-equal sign when a day at
+ *  the window's edge counts whole, which can put it off in either direction. */
 export function fmtCostWindow(w: CostWindow): string {
-  return w.lowerBound ? `\u2265 ${fmtCost(w.usd)}` : fmtCost(w.usd);
+  const mark = w.approximate ? "\u2248 " : w.lowerBound ? "\u2265 " : "";
+  return mark + fmtCost(w.usd);
+}
+
+/** The local time zone in force at an instant: its abbreviation where English
+ *  has a common one ("PST"), and otherwise its offset ("UTC+9"). */
+export function fmtLocalZone(ms: number): string {
+  const name = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" })
+    .formatToParts(ms)
+    .find((part) => part.type === "timeZoneName");
+  // Intl writes an offset from GMT, where the column beside this one reads UTC.
+  return name?.value.replace(/^GMT(?=[+-])/, "UTC") ?? "-";
 }
 
 /** A base URL as shown in the UI: the scheme carries no information here and

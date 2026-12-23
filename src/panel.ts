@@ -8,6 +8,7 @@ import {
   fmtEndpoint,
   fmtInt,
   fmtIntCompact,
+  fmtLocalZone,
   fmtModel,
   fmtPricedCost,
   fmtTime,
@@ -52,6 +53,11 @@ interface Column {
   wide?: boolean;
 }
 
+// How far the shade of a row reaches past its text on either side, in px. The
+// table is wider than the sections above it by as much, which leaves its text
+// lined up with theirs.
+const ROW_INSET = 8;
+
 // The Recent table's columns, in the order its rows' cells follow. A width is
 // the column's worst-case content at the table's 12px type, as measured in
 // the macOS system font, plus the 12px gutter that every cell but the last
@@ -67,9 +73,10 @@ interface Column {
 // ("$9,999.99"). Workspace and Model | Effort, whose text has no such bound,
 // split what the viewport has left, ellipsizing what overflows, with the full
 // text on hover. The wide columns split Input as its hover does, and show
-// only where the table can spare them (see RECENT_WIDE_WIDTH).
+// only where the table can spare them (see RECENT_WIDE_WIDTH). The first and
+// last columns add the ROW_INSET that their cells keep on the outer side.
 const RECENT_COLUMNS: Column[] = [
-  { head: "When (Local)", width: 106 },
+  { head: "When (Local)", width: 106 + ROW_INSET },
   { head: "Workspace" },
   { head: "Session", width: 74 },
   { head: "Model | Effort" },
@@ -81,7 +88,7 @@ const RECENT_COLUMNS: Column[] = [
   { head: "Requests", num: true, width: 68 },
   { head: "Request Time", num: true, width: 106 },
   { head: "Speed", num: true, width: 84 },
-  { head: "Cost", num: true, width: 62 },
+  { head: "Cost", num: true, width: 62 + ROW_INSET },
 ];
 
 // The least width a free-text column keeps, its gutter included, which holds
@@ -219,10 +226,14 @@ export class StatsPanel {
   }
 
   private renderBody(): string {
+    refreshLocalZone();
     const now = Date.now();
     const latest = this.store.getLatest();
     const recent = this.store.getRecent(RECENT_ROWS);
-    const cost = this.store.getCostWindows(now);
+    const cost = {
+      local: this.store.getCostWindows(now, "local"),
+      utc: this.store.getCostWindows(now, "utc"),
+    };
     const prices = this.billing.prices();
     return latest
       ? this.renderTurn(viewOf(latest, now), recent, now, cost, prices)
@@ -244,7 +255,7 @@ export class StatsPanel {
     v: TurnView,
     recent: Turn[],
     now: number,
-    cost: CostWindows,
+    cost: CostByZone,
     prices: PriceTable,
   ): string {
     const recentRows = recent
@@ -309,13 +320,8 @@ export class StatsPanel {
       <div class="hero-sub">Output Tokens (Thinking + Text) / Total Request Time</div>
 
       <hr />
-      <h3>Cost (UTC-bucketed)</h3>
-      ${kv([
-        windowRow("Today", cost.today),
-        windowRow("This Week", cost.week),
-        windowRow("This Month", cost.month),
-        windowRow("Last Month", cost.lastMonth),
-      ])}
+      <h3>Cost</h3>
+      ${costTable(cost, now)}
 
       <hr />
       <h3>Recent interactions</h3>
@@ -332,7 +338,8 @@ export class StatsPanel {
       hover, and in columns of its own once the tab is wide enough. Request
       Time adds up how long each call took. Stats span all Claude Code
       sessions, not just this window. Cost totals accrue from when telemetry
-      was enabled, and weeks start on Sunday.
+      was enabled. Their days start at midnight in the time zone each column
+      names, and their weeks on Sunday.
       Interactions Claude Code cannot price are costed from configured rates,
       and hovering such a cost says where its figure came from. One with no
       rate reads "unpriced", and any total that includes it is marked
@@ -340,7 +347,20 @@ export class StatsPanel {
   }
 }
 
-type KvRow = [string, string] | [string, string, string];
+/** The cost windows with days starting at local midnight, and at midnight
+ *  UTC. */
+interface CostByZone {
+  local: CostWindows;
+  utc: CostWindows;
+}
+
+// The Cost section's rows, in order: each window's label and its field.
+const COST_ROWS: [string, keyof CostWindows][] = [
+  ["Today", "today"],
+  ["This Week", "week"],
+  ["This Month", "month"],
+  ["Last Month", "lastMonth"],
+];
 
 const UNRESOLVED_ENDPOINT =
   "Claude Code's base URL could not be read from any settings file, from a " +
@@ -355,9 +375,39 @@ const LOWER_BOUND_TITLE =
   "Lower bound: this window contains interactions that have never had a " +
   "configured rate, which contribute nothing to the total.";
 
-function windowRow(label: string, w: CostWindow): KvRow {
-  const value = fmtCostWindow(w);
-  return w.lowerBound ? [label, value, LOWER_BOUND_TITLE] : [label, value];
+const APPROXIMATE_TITLE =
+  "Approximate: this window starts or ends partway through a UTC day whose " +
+  "cost was recorded only as a daily total, so all of that day counts on " +
+  "whichever side holds most of it.";
+
+/** The Cost section: each window's total by local days, under a header that
+ *  names the time zone, beside its total by UTC days. */
+function costTable(cost: CostByZone, nowMs: number): string {
+  const rows = COST_ROWS.map(
+    ([label, key]) => `<tr>
+          <th scope="row">${label}</th>
+          ${costCell(cost.local[key])}
+          ${costCell(cost.utc[key])}
+        </tr>`,
+  ).join("");
+  return `<table class="cost">
+        <thead><tr>
+          <td></td>
+          <th scope="col">Local (${escapeHtml(fmtLocalZone(nowMs))})</th>
+          <th scope="col">UTC</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+}
+
+/** One window's total, with what any mark on it means on hover. */
+function costCell(w: CostWindow): string {
+  const notes = [
+    w.approximate ? APPROXIMATE_TITLE : "",
+    w.lowerBound ? LOWER_BOUND_TITLE : "",
+  ].filter(Boolean);
+  const hover = notes.length > 0 ? tip(notes.join("\n")) : "";
+  return `<td${hover}>${fmtCostWindow(w)}</td>`;
 }
 
 /** Hover text for a Recent row's Model cell: the full id, which the cell
@@ -479,17 +529,6 @@ function inputPartCell(tokens: number): string {
   return `<td class="num wide"${hover}>${cell}</td>`;
 }
 
-function kv(rows: KvRow[]): string {
-  return `<div class="kv">${rows
-    .map(([k, val, title]) => {
-      const t = title ? tip(title) : "";
-      return `<div class="k">${escapeHtml(k)}</div><div class="v"${t}>${escapeHtml(
-        val,
-      )}</div>`;
-    })
-    .join("")}</div>`;
-}
-
 /** The innermost folder of a workspace path ("~/apps/my-project" -> "my-project"),
  *  which is what identifies the project at a glance. Splits on both separators so
  *  a Windows path resolves too, and falls back to the whole string if the path has
@@ -523,6 +562,16 @@ function hoverDelay(): number {
     .get<number>("delay", 300);
 }
 
+/** Have local times follow the system's time zone. Node looks the zone up when
+ *  the extension host starts, and again only when TZ is set or deleted, so a
+ *  laptop taken to another time zone would otherwise keep the old one until its
+ *  windows reload. Where TZ is not set, deleting it prompts that look-up and
+ *  changes nothing else. On Windows, Node takes a new zone only from a TZ that
+ *  is set, so there it still waits for the reload. */
+function refreshLocalZone(): void {
+  if (process.env.TZ === undefined) delete process.env.TZ;
+}
+
 /** A fresh nonce for the page's one script, which the CSP admits by it. */
 function newNonce(): string {
   return randomBytes(16).toString("hex");
@@ -537,7 +586,8 @@ function newNonce(): string {
 // the same element through a redraw. Only #content is patched, leaving the
 // tooltip, this script, and the body's own attributes (where VS Code stamps
 // its theme and role) as they are. Once the Recent table is scrolled, the rows
-// in view stay where they are as new ones arrive above them.
+// in view stay where they are as new ones arrive above them, and scrolled or
+// not, the rows keep the shade they had.
 //
 // It draws the tooltips itself rather than leaving them to native titles,
 // whose timing on macOS the page cannot control: Chromium restarts the
@@ -633,6 +683,22 @@ const PAGE_SCRIPT = `(() => {
     return null;
   }
 
+  // Every other row of the Recent table is shaded, by position, so an odd
+  // number of rows arriving above a row would switch its shade, and with it
+  // that of every row in view. Which rows are shaded switches too wherever that
+  // leaves more of them as they were.
+  function rowPositions() {
+    const rows = content.querySelectorAll("table.recent tbody tr");
+    return new Map(Array.from(rows, (row, i) => [row, i]));
+  }
+  function holdShades(before) {
+    let switched = 0;
+    for (const [row, i] of rowPositions()) {
+      if (before.has(row)) switched += (i - before.get(row)) % 2 ? 1 : -1;
+    }
+    if (switched > 0) content.classList.toggle("shade-odd");
+  }
+
   function show(fade) {
     timer = 0;
     if (!target || !target.isConnected || !target.dataset.tip) return hide();
@@ -719,7 +785,9 @@ const PAGE_SCRIPT = `(() => {
     // table scrolls by as much. At the top, the new rows come into view.
     const row = topRow();
     const top = row ? row.getBoundingClientRect().top : 0;
+    const positions = rowPositions();
     patchChildren(content, next.body);
+    holdShades(positions);
     if (row && row.isConnected) {
       const box = row.closest(".recent-scroll");
       box.scrollTop += row.getBoundingClientRect().top - top;
@@ -775,18 +843,21 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   .hero-num { font-size: 34px; font-weight: 700; line-height: 1; }
   .hero-unit { font-size: 14px; color: var(--vscode-descriptionForeground); }
   .hero-sub { font-size: 12px; color: var(--vscode-descriptionForeground); margin: 0; }
-  /* Labels and values keep to their own widths, however wide the window, with
-     the values right-aligned in a column wide enough for a five-figure total
-     marked as a lower bound, so that a total gaining a digit moves nothing. */
-  .kv { display: grid; grid-template-columns: max-content minmax(7em, max-content); justify-content: start; row-gap: 5px; column-gap: 24px; }
-  .kv .k { color: var(--vscode-descriptionForeground); }
-  .kv .v { text-align: right; font-variant-numeric: tabular-nums; }
+  /* Labels and totals keep to their own widths, however wide the window, with
+     the totals right-aligned in columns wide enough for a five-figure one with
+     a mark, so that a total gaining a digit moves nothing. */
+  table.cost { align-self: start; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  table.cost th { font-weight: normal; color: var(--vscode-descriptionForeground); text-align: left; }
+  table.cost th, table.cost td { padding: 0; }
+  table.cost tr > :not(:first-child) { min-width: 7em; padding-left: 24px; text-align: right; }
+  table.cost thead th { font-size: 12px; font-weight: 500; }
+  table.cost tbody tr > * { padding-top: 5px; }
   /* Grows from nothing into the height the other sections leave, so the page
      itself scrolls only once that falls short of the header and five rows.
      The page script holds the rows in view in place as rows arrive, which
      the browser's own scroll anchoring does not do for this table. Its width,
      which the table fills, decides whether the wide columns show. */
-  .recent-scroll { flex: 1 1 0px; min-height: 114px; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; container-type: inline-size scroll-state; }
+  .recent-scroll { flex: 1 1 0px; min-height: 114px; margin: 0 -${ROW_INSET}px; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; container-type: inline-size scroll-state; }
   /* As wide as the window, its free-text columns taking what the others leave,
      down to the least width that keeps each of them its header and a dozen
      characters (see FLEX_MIN_WIDTH), below which it scrolls sideways within
@@ -811,8 +882,15 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   table.recent th { font-weight: 500; color: var(--vscode-descriptionForeground); text-align: left; }
   table.recent th, table.recent td { padding: 2px 0; }
   table.recent th:not(:last-child), table.recent td:not(:last-child) { padding-right: 12px; }
+  table.recent tr > :first-child { padding-left: ${ROW_INSET}px; }
+  table.recent tr > :last-child { padding-right: ${ROW_INSET}px; }
   table.recent th.num, table.recent td.num { text-align: right; }
   table.recent th, table.recent td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Every other row is shaded, in the color VS Code gives the odd rows of its
+     own tables, which high contrast themes leave out. The page script switches
+     which rows those are as rows arrive (see holdShades). */
+  #content:not(.shade-odd) table.recent tbody tr:nth-child(even),
+  #content.shade-odd table.recent tbody tr:nth-child(odd) { background: var(--vscode-tree-tableOddRowsBackground); }
   table.recent .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
   .note { margin-top: 12px; }
   .empty { text-align: center; padding: 28px 8px; }

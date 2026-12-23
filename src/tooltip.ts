@@ -60,7 +60,7 @@ export function buildTooltip(
   }
 
   const v = viewOf(latest, now, billing.prices());
-  const cw = store.getCostWindows(now);
+  const cw = store.getCostWindows(now, "utc");
 
   const L: string[] = [];
   L.push("**Claude Code · Latest Interaction**");

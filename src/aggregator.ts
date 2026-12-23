@@ -2,9 +2,11 @@ import { EventEmitter } from "events";
 import {
   Attrs,
   AutoModeChecks,
+  DaySplit,
   Snapshot,
   Turn,
   WebSearches,
+  addToSplit,
   bool,
   num,
   selectLatest,
@@ -47,7 +49,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // How many days of the daily-cost ledger to keep. Last Month reaches furthest
 // back of the windows shown: its first day sits up to 61 days behind today (a
 // 31-day previous month, viewed on the 31st of a 31-day one), so this leaves a
-// full month of headroom. The ledger is a handful of bytes per day regardless.
+// full month of headroom. Each day's split takes some 30 bytes for each quarter
+// hour a turn ended in, about a kilobyte for a day of steady use.
 const COST_LEDGER_DAYS = 95;
 // The most web-search records, and the most auto mode check records, held
 // while their requests are awaited. A record whose request never reaches the
@@ -139,6 +142,9 @@ export class Aggregator extends EventEmitter {
   // put a figure on. Those turns bank no dollars, so without this marker a day
   // of unpriced work would read as a free one instead of as an understated one.
   private unpricedDays = new Set<string>();
+  // How each of those days falls across its hours, for summing the days of the
+  // local time zone. A day whose split was never known has none.
+  private daySplits = new Map<string, DaySplit>();
   // Project directories whose traffic has been attributed anywhere other than
   // Anthropic, mapped to when that was last seen. Shuts the model-id fallback
   // for those directories; see `reconcileHistory`.
@@ -817,25 +823,26 @@ export class Aggregator extends EventEmitter {
    * Recomputing from turns rather than adding per event also self-heals, filling
    * the ledger in from existing history after an upgrade or a leadership
    * handover.
+   *
+   * A day's split follows its figure: it is the retained turns' own wherever the
+   * figure is their sum, and otherwise the one banked with the figure (see
+   * {@link keepSplit}). It is never settled quarter hour by quarter hour, since
+   * a turn moves to a later one with each request, and the larger of two figures
+   * for each would then count that turn in both.
    */
   private bankTurnsIntoLedger(): void {
     const prices = this.billing.prices();
     const fromTurns = new Map<string, number>();
+    const splits = new Map<string, DaySplit>();
     const unpriced = new Set<string>();
     let oldestMs = Infinity;
     for (const t of this.turns.values()) {
       if (t.lastMs < oldestMs) oldestMs = t.lastMs;
       const key = utcDayKey(t.lastMs);
       const cost = priceTurn(t, prices);
+      addToSplit(splits, t, cost);
       if (cost.state === "unpriced") {
-        // A turn that consumed no tokens costs nothing under any rate, so it is
-        // no reason to call the day's total a lower bound.
-        const tokens =
-          t.inputTokens +
-          t.outputTokens +
-          t.cacheReadTokens +
-          t.cacheCreationTokens;
-        if (tokens > 0) unpriced.add(key);
+        if (splits.get(key)?.unpriced.length) unpriced.add(key);
         continue;
       }
       if (cost.state === "recomputed") t.lastRate = cost.rate;
@@ -863,11 +870,14 @@ export class Aggregator extends EventEmitter {
     for (const key of days) {
       const sum = fromTurns.get(key) ?? 0;
       const banked = this.dailyCost.get(key) ?? 0;
+      const split = splits.get(key);
       if (exactFrom !== undefined && key >= exactFrom) {
         if (sum > 0) this.dailyCost.set(key, sum);
         else this.dailyCost.delete(key);
         if (unpriced.has(key)) this.unpricedDays.add(key);
         else this.unpricedDays.delete(key);
+        if (split) this.daySplits.set(key, split);
+        else this.daySplits.delete(key);
         continue;
       }
       if (sum > banked) this.dailyCost.set(key, sum);
@@ -884,7 +894,24 @@ export class Aggregator extends EventEmitter {
         // exactness about a day nothing can still speak for.
         this.unpricedDays.delete(key);
       }
+      if (split) this.keepSplit(key, split, sum >= banked);
     }
+  }
+
+  /**
+   * Fold the split that its retained turns give a day, some of whose turns may
+   * be gone, into the one banked with it. The dollars are the turns' own while
+   * those come to the day's whole figure (`whole`), and stay as banked once they
+   * do not. An unpriced turn adds nothing to the figure, so losing one does not
+   * show there, and its quarter hour stays marked for as long as the day does.
+   */
+  private keepSplit(key: string, split: DaySplit, whole: boolean): void {
+    const banked = this.daySplits.get(key);
+    const usd = whole ? split.usd : banked?.usd;
+    if (!usd) return; // the figure is from a build that kept no split
+    const marked = this.unpricedDays.has(key) ? banked?.unpriced ?? [] : [];
+    const unpriced = [...new Set([...marked, ...split.unpriced])];
+    this.daySplits.set(key, { usd, unpriced });
   }
 
   /** Drop ledger days older than the cost-retention window. */
@@ -895,6 +922,9 @@ export class Aggregator extends EventEmitter {
     }
     for (const key of this.unpricedDays) {
       if (key < cutoffKey) this.unpricedDays.delete(key);
+    }
+    for (const key of this.daySplits.keys()) {
+      if (key < cutoffKey) this.daySplits.delete(key);
     }
   }
 
@@ -990,12 +1020,13 @@ export class Aggregator extends EventEmitter {
     this.bankTurnsIntoLedger();
     this.prune();
     return {
-      version: 7,
+      version: 8,
       updatedMs: Date.now(),
       displayId: this.displayId,
       turns: [...this.turns.values()],
       dailyCost: Object.fromEntries(this.dailyCost),
       unpricedDays: [...this.unpricedDays],
+      daySplits: Object.fromEntries(this.daySplits),
       gatewayWorkspaces: Object.fromEntries(this.gatewayWorkspaces),
     };
   }
@@ -1013,6 +1044,7 @@ export class Aggregator extends EventEmitter {
     this.runningBySession.clear();
     this.dailyCost = new Map(Object.entries(snap.dailyCost ?? {}));
     this.unpricedDays = new Set(snap.unpricedDays ?? []);
+    this.daySplits = new Map(Object.entries(snap.daySplits ?? {}));
     this.gatewayWorkspaces = new Map(
       Object.entries(snap.gatewayWorkspaces ?? {})
     );

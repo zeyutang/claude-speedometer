@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The Cost section of the stats tab now shows each total by the days of your current timezone, named in the column's header (`Local (PST)`), beside the total by UTC days.
+  Most days recorded before this version are known only by their UTC total, and a local total that starts or ends within one is marked `≈`.
+- The rows of the Recent interactions table now alternate in shade.
+
 ## 1.9.3
 
 - An auto mode check that a tool runs on Anthropic's API for a session on another provider, and records in `~/.claude-code-byok/auto-mode-checks.jsonl`, now shows as an interaction of its own, billed by Anthropic at the recorded cost, where it was missing from the stats tab and from the cost totals.

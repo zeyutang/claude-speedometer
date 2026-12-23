@@ -10,6 +10,7 @@ import {
   costWindows,
   selectLatest,
   selectRecent,
+  splitsFromTurns,
 } from "./types";
 
 // A stable, user-visible location shared by every VS Code window. (os.tmpdir()
@@ -93,18 +94,17 @@ export class SpeedStore extends EventEmitter {
   }
 
   /** Cost summed over today / this week (from Sunday) / this month / last
-   *  month, in USD. */
-  getCostWindows(nowMs: number): CostWindows {
-    return costWindows(
-      this.current?.dailyCost,
-      this.current?.unpricedDays,
-      nowMs
-    );
+   *  month, in USD, with days starting at midnight in `zone`. */
+  getCostWindows(nowMs: number, zone: "utc" | "local"): CostWindows {
+    return costWindows(this.current, nowMs, zone);
   }
 
   private readFile(): Snapshot | undefined {
     try {
-      return JSON.parse(fs.readFileSync(FILE, "utf8")) as Snapshot;
+      const snap = JSON.parse(fs.readFileSync(FILE, "utf8")) as Snapshot;
+      // A window still on a build that keeps no day splits may be leading.
+      snap.daySplits ??= splitsFromTurns(snap);
+      return snap;
     } catch {
       return undefined;
     }

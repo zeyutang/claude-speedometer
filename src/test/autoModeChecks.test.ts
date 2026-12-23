@@ -515,7 +515,7 @@ test("the day's total includes the checks' cost", () => {
       const expected = 2 * atMainRate(MAIN_TOKENS) + CHECK_COST + 0.0125;
       assertUsd(snap.dailyCost?.[DAY] ?? 0, expected);
       assert.deepEqual(snap.unpricedDays, []);
-      const windows = costWindows(snap.dailyCost, snap.unpricedDays, T0);
+      const windows = costWindows(snap, T0, "utc");
       for (const window of [windows.today, windows.week, windows.month]) {
         assertUsd(window.usd, expected);
         assert.equal(window.lowerBound, false);

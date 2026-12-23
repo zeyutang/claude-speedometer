@@ -10,6 +10,8 @@ import {
   priceTurn,
 } from "./pricing";
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /** A flat attribute bag, merged from a log record's attributes and its
  *  resource attributes. Values are coerced to primitives. */
 export type Attrs = Record<string, string | number | boolean>;
@@ -232,9 +234,9 @@ export interface Snapshot {
   // per-turn rate, 5 the per-request counts and a rate's long-prompt tier, 6
   // the rows of web searches run on Anthropic's API and the WebSearch requests
   // a row keeps for a record that lands late, 7 the rows of auto mode checks
-  // run on Anthropic's API. All are additions, so an older build still reads a
-  // newer snapshot and a newer build an older one. Nothing gates on this
-  // number, which is kept as a record.
+  // run on Anthropic's API, 8 the day splits below. All are additions, so an
+  // older build still reads a newer snapshot and a newer build an older one.
+  // Nothing gates on this number, which is kept as a record.
   version: number;
   updatedMs: number;
   displayId?: string;
@@ -248,11 +250,28 @@ export interface Snapshot {
   // nothing, so the day, and any window containing it, is a lower bound rather
   // than a total.
   unpricedDays?: string[];
+  // How each of those days falls across its hours, which is what a local day is
+  // summed from (see DaySplit). A day banked by a build that kept no split has
+  // none, unless all of its turns are still retained.
+  daySplits?: Record<string, DaySplit>;
   // Project directories whose traffic has been attributed anywhere other than
   // Anthropic, mapped to the epoch ms that was last seen. Persisted because it
   // has to outlive the turns that evidenced it: the gap it closes opens exactly
   // when the configuration naming the gateway has gone missing.
   gatewayWorkspaces?: Record<string, number>;
+}
+
+/** How one UTC day of the cost ledger falls across its hours, by the quarter
+ *  hour of UTC ("HH:MM") each of its turns ended in. Midnight in another time
+ *  zone comes partway through a UTC day, so a local day is summed from parts of
+ *  two, and in every time zone it comes on a quarter hour. The parts are kept
+ *  rather than local days, because the local time zone changes when the user
+ *  travels, and days banked in one zone cannot be regrouped into another's. */
+export interface DaySplit {
+  /** USD by quarter hour, adding up to the day's figure in `dailyCost`. */
+  usd: Record<string, number>;
+  /** The quarter hours of the turns that make the day one of `unpricedDays`. */
+  unpriced: string[];
 }
 
 /** UTC calendar-day key ("YYYY-MM-DD") for an epoch-ms instant. */
@@ -264,12 +283,64 @@ export function utcDayKey(ms: number): string {
   return `${y}-${m}-${day}`;
 }
 
+/** Key ("HH:MM") of the quarter hour of UTC that an epoch-ms instant is in. */
+function utcSlotKey(ms: number): string {
+  const d = new Date(ms);
+  const minutes = d.getUTCMinutes();
+  const h = String(d.getUTCHours()).padStart(2, "0");
+  const m = String(minutes - (minutes % 15)).padStart(2, "0");
+  return `${h}:${m}`;
+}
+
+/** Count a turn in the split of the UTC day it ended on, at its cost, or as
+ *  unpriced where it has none. A turn that consumed no tokens costs nothing
+ *  under any rate, so it is no reason to call a total a lower bound. */
+export function addToSplit(
+  splits: Map<string, DaySplit>,
+  t: Turn,
+  cost: PricedCost
+): void {
+  const priced = cost.state !== "unpriced";
+  const tokens =
+    t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheCreationTokens;
+  if (priced ? !cost.usd : tokens <= 0) return;
+  const key = utcDayKey(t.lastMs);
+  let split = splits.get(key);
+  if (!split) {
+    split = { usd: {}, unpriced: [] };
+    splits.set(key, split);
+  }
+  const slot = utcSlotKey(t.lastMs);
+  if (priced) split.usd[slot] = (split.usd[slot] ?? 0) + cost.usd;
+  else if (!split.unpriced.includes(slot)) split.unpriced.push(slot);
+}
+
+/** The splits a snapshot's own turns give its days, for a snapshot written by a
+ *  build that kept none. Only a day whose turns come to its banked figure gets
+ *  one, since any other has had turns pruned. Each turn is priced as the leader
+ *  priced it, at the figure Claude Code gave or the rate the turn remembers. */
+export function splitsFromTurns(snap: Snapshot): Record<string, DaySplit> {
+  const splits = new Map<string, DaySplit>();
+  for (const t of snap.turns ?? []) {
+    addToSplit(splits, t, priceTurn(t, NO_PRICES));
+  }
+  const whole = [...splits].filter(([key, split]) => {
+    const sum = Object.values(split.usd).reduce((a, b) => a + b, 0);
+    // Summed in another order than the leader's, so equal only to rounding.
+    return sum + 1e-9 >= (snap.dailyCost?.[key] ?? 0);
+  });
+  return Object.fromEntries(whole);
+}
+
 /** One window's spend. `lowerBound` marks a total that is missing the cost of
  *  at least one turn no rate could put a figure on, so it understates by an
- *  unknown amount rather than being merely approximate. */
+ *  unknown amount rather than being merely approximate. `approximate` marks a
+ *  total whose window starts or ends partway through a UTC day that has no
+ *  split, so that the day counts whole on one side of the window's edge. */
 export interface CostWindow {
   usd: number;
   lowerBound: boolean;
+  approximate: boolean;
 }
 
 /** Cost (USD) summed over the day, the week (from Sunday), the month, and the
@@ -281,55 +352,80 @@ export interface CostWindows {
   lastMonth: CostWindow;
 }
 
-/** Sum a daily-cost ledger into Today / This Week (Sunday-start) / This Month /
- *  Last Month, all in UTC. "YYYY-MM-DD" keys order lexically, so range checks
- *  are plain string comparisons. Last Month is the only closed window: bounded
- *  above by the first of this month, it stops growing once the month turns. */
+/** The parts of a {@link Snapshot} that cost totals are summed from. */
+type CostLedger = Pick<Snapshot, "dailyCost" | "unpricedDays" | "daySplits">;
+
+/** Sum the cost ledger into Today / This Week (Sunday-start) / This Month /
+ *  Last Month, with days starting at midnight UTC or at local midnight. Last
+ *  Month is the only closed window: bounded above by the first of this month,
+ *  it stops growing once the month turns. */
 export function costWindows(
-  daily: Record<string, number> | undefined,
-  unpricedDays: readonly string[] | undefined,
-  nowMs: number
+  ledger: CostLedger | undefined,
+  nowMs: number,
+  zone: "utc" | "local"
 ): CostWindows {
-  const out: CostWindows = {
-    today: { usd: 0, lowerBound: false },
-    week: { usd: 0, lowerBound: false },
-    month: { usd: 0, lowerBound: false },
-    lastMonth: { usd: 0, lowerBound: false },
+  const now = new Date(nowMs);
+  const [y, m, day, dow] =
+    zone === "utc"
+      ? [
+          now.getUTCFullYear(),
+          now.getUTCMonth(),
+          now.getUTCDate(),
+          now.getUTCDay(),
+        ]
+      : [now.getFullYear(), now.getMonth(), now.getDate(), now.getDay()];
+  // The first instant of a date. A day below 1 rolls back into the previous
+  // month, and month -1 into the previous December.
+  const startOf = (month: number, date: number): number =>
+    zone === "utc"
+      ? Date.UTC(y, month, date)
+      : new Date(y, month, date).getTime();
+  const monthMs = startOf(m, 1);
+  return {
+    today: costBetween(ledger, startOf(m, day), Infinity),
+    week: costBetween(ledger, startOf(m, day - dow), Infinity),
+    month: costBetween(ledger, monthMs, Infinity),
+    lastMonth: costBetween(ledger, startOf(m - 1, 1), monthMs),
   };
-  const unpriced = new Set(unpricedDays ?? []);
+}
+
+/** What the ledger holds from `fromMs` up to `toMs`. A UTC day that either
+ *  bound cuts counts by its split, or, having none, whole on the side its noon
+ *  is on, which is the side with most of it. UTC midnights cut no day. */
+function costBetween(
+  ledger: CostLedger | undefined,
+  fromMs: number,
+  toMs: number
+): CostWindow {
+  const out: CostWindow = { usd: 0, lowerBound: false, approximate: false };
+  const daily = ledger?.dailyCost ?? {};
+  const unpriced = new Set(ledger?.unpricedDays ?? []);
   // A day every one of whose turns went unpriced banks no dollars at all, so it
   // has no entry in the ledger and still has to reach its windows as a marker.
-  const days = new Set([...Object.keys(daily ?? {}), ...unpriced]);
-  if (days.size === 0) return out;
-  const now = new Date(nowMs);
-  const todayKey = utcDayKey(nowMs);
-  const dow = now.getUTCDay(); // days since Sunday (0 = Sunday)
-  // A day index below 1 rolls back into the previous month.
-  const sundayMs = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate() - dow
-  );
-  const sundayKey = utcDayKey(sundayMs);
-  const monthKey = utcDayKey(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)
-  );
-  // Month index -1 rolls back into the previous December, so January needs no
-  // special case.
-  const lastMonthKey = utcDayKey(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)
-  );
-  const add = (w: CostWindow, usd: number, lowerBound: boolean): void => {
-    w.usd += usd;
-    if (lowerBound) w.lowerBound = true;
-  };
-  for (const key of days) {
-    const usd = daily?.[key] ?? 0;
-    const lb = unpriced.has(key);
-    if (key === todayKey) add(out.today, usd, lb);
-    if (key >= sundayKey) add(out.week, usd, lb);
-    if (key >= monthKey) add(out.month, usd, lb);
-    else if (key >= lastMonthKey) add(out.lastMonth, usd, lb);
+  for (const key of new Set([...Object.keys(daily), ...unpriced])) {
+    const startMs = Date.parse(key);
+    const endMs = startMs + DAY_MS;
+    if (!(endMs > fromMs && startMs < toMs)) continue;
+    const inside = (slot: string): boolean => {
+      const ms = Date.parse(`${key}T${slot}Z`);
+      return ms >= fromMs && ms < toMs;
+    };
+    if (startMs < fromMs || endMs > toMs) {
+      const split = ledger?.daySplits?.[key];
+      if (split) {
+        for (const [slot, usd] of Object.entries(split.usd)) {
+          if (inside(slot)) out.usd += usd;
+        }
+        if (unpriced.has(key) && split.unpriced.some(inside)) {
+          out.lowerBound = true;
+        }
+        continue;
+      }
+      out.approximate = true;
+      if (!inside("12:00")) continue;
+    }
+    out.usd += daily[key] ?? 0;
+    if (unpriced.has(key)) out.lowerBound = true;
   }
   return out;
 }
