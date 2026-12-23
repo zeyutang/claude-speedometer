@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.4
 
 - The Cost section of the stats tab now shows each total by the days of your current timezone, named in the column's header (`Local (PST)`), beside the total by UTC days.
   Most days recorded before this version are known only by their UTC total, and a local total that starts or ends within one is marked `≈`.
