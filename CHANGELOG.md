@@ -4,6 +4,7 @@
 
 - The Cost section of the stats tab now shows each total by the days of your current timezone, named in the column's header (`Local (PST)`), beside the total by UTC days.
   Most days recorded before this version are known only by their UTC total, and a local total that starts or ends within one is marked `≈`.
+- Today in the overlay now starts at midnight in your current timezone, which its label names (`Today (PST)`), rather than at midnight UTC.
 - The rows of the Recent interactions table now alternate in shade.
 
 ## 1.9.3

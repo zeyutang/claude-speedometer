@@ -10,11 +10,11 @@ import { buildTooltip } from "./tooltip";
  * shows the same machine-wide value. Hovering shows the stats overlay; clicking
  * toggles the solid (highlighted) vs hollow (plain) appearance.
  */
-// How often to rebuild the overlay between interactions, so that a new day
-// reaches it: Today's cost starts over at UTC midnight, and the interaction's
-// time gains its date at local midnight. Nothing else in it moves with the
-// clock (see buildTooltip), and VS Code ignores a tooltip equal to the one it
-// has, so the rebuilds in between leave an open overlay alone.
+// How often to rebuild the overlay between interactions, so that a new day or
+// time zone reaches it: at local midnight Today's cost starts over and the
+// interaction's time gains its date. Nothing else in it moves with the clock
+// (see buildTooltip), and VS Code ignores a tooltip equal to the one it has, so
+// the rebuilds in between leave an open overlay alone.
 const REFRESH_MS = 60_000;
 
 // The speedometer's id. VS Code numbers an item created without one per

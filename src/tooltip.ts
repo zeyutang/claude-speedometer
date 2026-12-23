@@ -7,11 +7,13 @@ import {
   fmtEffort,
   fmtEndpoint,
   fmtInt,
+  fmtLocalZone,
   fmtModel,
   fmtPricedCost,
   fmtTime,
   fmtTokPerSec,
   isFastModeOn,
+  refreshLocalZone,
 } from "./format";
 import { viewOf } from "./types";
 
@@ -30,8 +32,8 @@ const MAX_VALUE_WIDTH = 14; // wider values (e.g. a model id) overflow their own
  * pops up just above it. Sections render as monospace code blocks sharing one
  * column layout, so values align across every section.
  *
- * What it shows changes only with what it reports (a new interaction, a new
- * rate, a new day), never with the time elapsed since: VS Code replaces a hover
+ * What it shows changes only with what it reports (a new interaction, rate, day
+ * or time zone), never with the time elapsed since: VS Code replaces a hover
  * that is showing whenever the item's tooltip changes, fading the replacement
  * in from transparent, so a value that ticks over between interactions, such
  * as an "x ago" hint, makes the open overlay blink at every rebuild.
@@ -49,6 +51,7 @@ export function buildTooltip(
   // trust makes the hover sticky, so the action row near the end is what enables it.
   md.isTrusted = true;
   md.supportThemeIcons = true;
+  refreshLocalZone();
   const now = Date.now();
 
   const latest = store.getLatest();
@@ -60,7 +63,7 @@ export function buildTooltip(
   }
 
   const v = viewOf(latest, now, billing.prices());
-  const cw = store.getCostWindows(now, "utc");
+  const cw = store.getCostWindows(now, "local");
 
   const L: string[] = [];
   L.push("**Claude Code · Latest Interaction**");
@@ -109,7 +112,7 @@ export function buildTooltip(
       title: "Cost (estimated)",
       rows: [
         ["Latest Interaction", fmtPricedCost(v.cost)],
-        ["Today", fmtCostWindow(cw.today)],
+        [`Today (${fmtLocalZone(now)})`, fmtCostWindow(cw.today)],
       ],
     },
   ];

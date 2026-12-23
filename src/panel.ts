@@ -17,6 +17,7 @@ import {
   fmtTokPerSec,
   fmtWhen,
   isFastModeOn,
+  refreshLocalZone,
 } from "./format";
 import {
   CostWindow,
@@ -560,16 +561,6 @@ function hoverDelay(): number {
   return vscode.workspace
     .getConfiguration("editor.hover")
     .get<number>("delay", 300);
-}
-
-/** Have local times follow the system's time zone. Node looks the zone up when
- *  the extension host starts, and again only when TZ is set or deleted, so a
- *  laptop taken to another time zone would otherwise keep the old one until its
- *  windows reload. Where TZ is not set, deleting it prompts that look-up and
- *  changes nothing else. On Windows, Node takes a new zone only from a TZ that
- *  is set, so there it still waits for the reload. */
-function refreshLocalZone(): void {
-  if (process.env.TZ === undefined) delete process.env.TZ;
 }
 
 /** A fresh nonce for the page's one script, which the CSP admits by it. */
