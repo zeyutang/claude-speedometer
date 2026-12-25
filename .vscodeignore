@@ -1,4 +1,5 @@
 .vscode/**
+.kilo/**
 src/**
 out/test/**
 out/mockups/**
