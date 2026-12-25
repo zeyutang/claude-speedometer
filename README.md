@@ -55,7 +55,7 @@ If you already export Claude Code's telemetry to a collector of your own, these 
 - **Session** is the start of the session's id.
   The full id, which `claude --resume` takes, is the file name of its transcript under `~/.claude/projects/`.
 
-The stats cover every Claude Code session on your machine, not just the current workspace.
+The stats cover every Claude Code session on your machine, not just the current workspace, and can [count your other machines](#counting-other-machines) too.
 The table shortens what it shows, so hover a cell for its full value.
 
 ## Reading the Costs
@@ -92,6 +92,28 @@ That is 30 days, unless `cleanupPeriodDays` says otherwise in `~/.claude/setting
   **Keep** goes on with the longer period, and **Delete** applies the shorter one.
 - **The stats tab lists the latest 200 interactions.**
   Those beyond the latest 1,000 are in `~/.claude-speedometer/history/`, in a file of JSON lines for each month.
+
+## Counting Other Machines
+
+To count another machine's usage with this one's, put a copy of its `~/.claude-speedometer/` folder in `~/.claude-speedometer/machines/` here, under any name:
+
+```text
+~/.claude-speedometer/machines/
+  old-laptop/                           # a copy of the old laptop's ~/.claude-speedometer/
+  studio/                               # a copy of the studio's
+```
+
+Its usage is then in the cost totals and in the table of interactions, and the stats tab says up to when.
+Hover a total to see each machine's part of it, and a workspace to see which machine it is on.
+
+- **Keep the copies up to date.**
+  The extension only reads them, so a machine is counted up to its last copy.
+- **Copy both ways to see everything on both.**
+  Each machine counts only the copies it has.
+- **Set a provider's rates on the machine that uses it.**
+  An interaction counts at what it cost there.
+- **Usage that is in two folders counts once.**
+  Setting up one machine from a backup of another does not double what came before.
 
 ## Third-Party Providers
 

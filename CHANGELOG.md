@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The stats can now count your other machines too.
+  Put a copy of another machine's `~/.claude-speedometer/` folder in `~/.claude-speedometer/machines/`, and its usage is in the cost totals and in the Recent interactions table, with each machine's part on hover.
 - History is now kept for as long as Claude Code keeps its transcripts, which is 30 days unless its `cleanupPeriodDays` setting says otherwise.
   Before, interactions went after 7 days and daily costs after 95.
 - History now goes by whole months, and this month and last month always stay.

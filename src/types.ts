@@ -445,7 +445,10 @@ export interface CostWindows {
 }
 
 /** The parts of a {@link Snapshot} that cost totals are summed from. */
-type CostLedger = Pick<Snapshot, "dailyCost" | "unpricedDays" | "daySplits">;
+export type CostLedger = Pick<
+  Snapshot,
+  "dailyCost" | "unpricedDays" | "daySplits"
+>;
 
 /** Sum the cost ledger into Today / This Week (Sunday-start) / This Month /
  *  Last Month, with days starting at midnight UTC or at local midnight. Last
@@ -540,7 +543,7 @@ export function selectLatest(
 /** Most recent turns that produced output, newest first, with every row of auto
  *  mode checks among them: a check that produced none still ran, and its cost
  *  is in the totals. */
-export function selectRecent(turns: Turn[], limit: number): Turn[] {
+export function selectRecent<T extends Turn>(turns: T[], limit: number): T[] {
   return turns
     .filter((t) => t.outputTokens > 0 || t.autoModeChecks !== undefined)
     .sort((a, b) => b.lastMs - a.lastMs)

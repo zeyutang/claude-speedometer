@@ -1,8 +1,8 @@
 import { randomBytes } from "crypto";
 import * as vscode from "vscode";
 import { BillingService } from "./billing";
-import { PriceTable } from "./pricing";
-import { SpeedStore } from "./store";
+import { addWindows } from "./machines";
+import { MachineCosts, SpeedStore } from "./store";
 import {
   fmtCostWindow,
   fmtEndpoint,
@@ -15,18 +15,12 @@ import {
   fmtTimestamp,
   fmtTimestampShort,
   fmtTokPerSec,
+  fmtUpTo,
   fmtWhen,
   isFastModeOn,
   refreshLocalZone,
 } from "./format";
-import {
-  CostWindow,
-  CostWindows,
-  Turn,
-  TurnView,
-  turnKey,
-  viewOf,
-} from "./types";
+import { CostWindows, TurnView, turnKey, viewOf } from "./types";
 
 /**
  * The stats tab opened by clicking the speedometer. Opens in the active editor
@@ -230,21 +224,19 @@ export class StatsPanel {
     refreshLocalZone();
     const now = Date.now();
     const latest = this.store.getLatest();
-    const recent = this.store.getRecent(RECENT_ROWS);
-    const cost = {
-      local: this.store.getCostWindows(now, "local"),
-      utc: this.store.getCostWindows(now, "utc"),
-    };
-    const prices = this.billing.prices();
-    return latest
-      ? this.renderTurn(viewOf(latest, now), recent, now, cost, prices)
+    if (latest) {
+      return this.renderLatest(viewOf(latest, now), now) + this.renderAll(now);
+    }
+    // Before this machine has an interaction, others can have theirs to show.
+    return this.store.getMachines().length > 0
+      ? this.renderEmpty(" on this machine") + this.renderAll(now)
       : this.renderEmpty();
   }
 
-  private renderEmpty(): string {
+  private renderEmpty(where = ""): string {
     return `
       <div class="empty">
-        <p>No interactions captured yet.</p>
+        <p>No interactions captured${where} yet.</p>
         <p class="muted">Once Claude Code finishes a request, its throughput and
         timing will appear here. If nothing shows up after a request, run
         <code>Claude Speedometer: Configure Claude Code Telemetry</code> from the
@@ -252,16 +244,35 @@ export class StatsPanel {
       </div>`;
   }
 
-  private renderTurn(
-    v: TurnView,
-    recent: Turn[],
-    now: number,
-    cost: CostByZone,
-    prices: PriceTable,
-  ): string {
-    const recentRows = recent
+  /** This machine's latest interaction. */
+  private renderLatest(v: TurnView, now: number): string {
+    return `
+      <div class="head">
+        <span class="title">Claude Code · Latest Interaction</span>
+        <span class="muted">${fmtWhen(v.lastMs, now)}</span>
+      </div>
+
+      <div class="hero">
+        <span class="hero-num">${fmtTokPerSec(v.totalTokPerSec)}</span>
+        <span class="hero-unit">tok/s</span>
+      </div>
+
+      <div class="hero-sub">Output Tokens (Thinking + Text) / Total Request Time</div>`;
+  }
+
+  /** The totals and the latest interactions of every machine counted. */
+  private renderAll(now: number): string {
+    const prices = this.billing.prices();
+    const cost = {
+      local: this.store.getCosts(now, "local"),
+      utc: this.store.getCosts(now, "utc"),
+    };
+    const recentRows = this.store
+      .getRecent(RECENT_ROWS)
       .map((t) => {
-        const rv = viewOf(t, now, prices);
+        // Another machine's row costs what it was counted at there, as its part
+        // of the totals does.
+        const rv = viewOf(t, now, t.machine ? undefined : prices);
         const session = rv.sessionId ? rv.sessionId.slice(0, 8) : "-";
         // Model column reads e.g. "claude-opus-5-5 | max": the id without a
         // vendor namespace (see fmtModel) plus the lowercased effort level.
@@ -272,9 +283,12 @@ export class StatsPanel {
         // the part that identifies the project; the full path is the tooltip.
         // It falls back to "-" for turns whose transcript could not be read, and
         // for history recorded before paths were resolved.
+        // A row of another machine's names the machine there too.
         const workspace = rv.workspace;
         const workspaceCell = workspace ? leafDir(workspace) : "-";
-        const workspaceTip = workspace ? tip(workspace) : "";
+        const workspaceTip = [workspace, t.machine && `On ${t.machine}`]
+          .filter(Boolean)
+          .join("\n");
         // Input column reads e.g. "4.25M": every request's whole prompt,
         // summed and rounded (see fmtIntCompact). The tooltip has the exact
         // count and its split between the cache and the uncached remainder,
@@ -284,14 +298,14 @@ export class StatsPanel {
         // Cost column reads e.g. "$0.81", or "unpriced" where nothing could
         // put a figure on the interaction. A figure Claude Code did not
         // supply, or its absence, explains itself on hover.
-        const costTip = costProvenance(rv);
+        const costTip = costProvenance(rv, t.machine);
         // The key lets the page match each row to the one it already shows,
         // so rows arriving above leave the rest, and the scroll, in place.
         // Percent-encoding makes the NUL separators safe in an attribute.
         const key = encodeURIComponent(turnKey(t));
         return `<tr data-key="${key}">
           <td${tip(fmtTimestamp(rv.lastMs))}>${fmtTimestampShort(rv.lastMs)}</td>
-          <td${workspaceTip}>${escapeHtml(workspaceCell)}</td>
+          <td${workspaceTip ? tip(workspaceTip) : ""}>${escapeHtml(workspaceCell)}</td>
           <td>${escapeHtml(session)}</td>
           <td${tip(modelDetail(rv))}>${escapeHtml(modelCell)}</td>
           <td class="num"${tip(inputTip)}>${inputCell}</td>
@@ -308,21 +322,10 @@ export class StatsPanel {
       .join("");
 
     return `
-      <div class="head">
-        <span class="title">Claude Code · Latest Interaction</span>
-        <span class="muted">${fmtWhen(v.lastMs, now)}</span>
-      </div>
-
-      <div class="hero">
-        <span class="hero-num">${fmtTokPerSec(v.totalTokPerSec)}</span>
-        <span class="hero-unit">tok/s</span>
-      </div>
-
-      <div class="hero-sub">Output Tokens (Thinking + Text) / Total Request Time</div>
 
       <hr />
       <h3>Cost</h3>
-      ${costTable(cost, now)}
+      ${costTable(cost, now)}${machinesLine(this.store.getMachines(), now)}
 
       <hr />
       <h3>Recent interactions</h3>
@@ -348,11 +351,11 @@ export class StatsPanel {
   }
 }
 
-/** The cost windows with days starting at local midnight, and at midnight
- *  UTC. */
+/** What each machine adds to the cost windows with days starting at local
+ *  midnight, and at midnight UTC. */
 interface CostByZone {
-  local: CostWindows;
-  utc: CostWindows;
+  local: MachineCosts[];
+  utc: MachineCosts[];
 }
 
 // The Cost section's rows, in order: each window's label and its field.
@@ -382,13 +385,13 @@ const APPROXIMATE_TITLE =
   "whichever side holds most of it.";
 
 /** The Cost section: each window's total by local days, under a header that
- *  names the time zone, beside its total by UTC days. */
+ *  names the time zone, beside its total by UTC days, of all machines. */
 function costTable(cost: CostByZone, nowMs: number): string {
   const rows = COST_ROWS.map(
     ([label, key]) => `<tr>
           <th scope="row">${label}</th>
-          ${costCell(cost.local[key])}
-          ${costCell(cost.utc[key])}
+          ${costCell(cost.local, key)}
+          ${costCell(cost.utc, key)}
         </tr>`,
   ).join("");
   return `<table class="cost">
@@ -401,14 +404,36 @@ function costTable(cost: CostByZone, nowMs: number): string {
       </table>`;
 }
 
-/** One window's total, with what any mark on it means on hover. */
-function costCell(w: CostWindow): string {
-  const notes = [
+/** One window's total, with each machine's part of it on hover where there are
+ *  several, and what any mark on it means. */
+function costCell(costs: MachineCosts[], key: keyof CostWindows): string {
+  const w = addWindows(costs.map((c) => c.windows))[key];
+  const parts = costs.map(
+    (c) => `${c.machine ?? "This machine"}: ${fmtCostWindow(c.windows[key])}`,
+  );
+  const lines = [
+    ...(parts.length > 1 ? parts : []),
     w.approximate ? APPROXIMATE_TITLE : "",
     w.lowerBound ? LOWER_BOUND_TITLE : "",
   ].filter(Boolean);
-  const hover = notes.length > 0 ? tip(notes.join("\n")) : "";
+  const hover = lines.length > 0 ? tip(lines.join("\n")) : "";
   return `<td${hover}>${fmtCostWindow(w)}</td>`;
+}
+
+/** The line below the totals that names the other machines in them and says how
+ *  far each one's copy goes, or nothing where there are none. */
+function machinesLine(
+  machines: { name: string; updatedMs: number }[],
+  nowMs: number,
+): string {
+  if (machines.length === 0) return "";
+  const named = machines.map(({ name, updatedMs }) => {
+    const upTo = `up to ${fmtUpTo(updatedMs, nowMs)}`;
+    return machines.length === 1 ? `${name}, ${upTo}` : `${name} (${upTo})`;
+  });
+  const names = new Intl.ListFormat("en").format(named);
+  return `
+      <p class="muted machines">Includes ${escapeHtml(names)}</p>`;
 }
 
 /** Hover text for a Recent row's Model cell: the full id, which the cell
@@ -430,8 +455,9 @@ function modelDetail(v: TurnView): string {
  *  none to resolve, says why on a line of its own, adding what would price
  *  the interaction when nothing did. Claude Code's own figure has nothing to
  *  explain and gets no hover, while web searches and auto mode checks billed
- *  by Anthropic say where their figure came from instead. */
-function costProvenance(v: TurnView): string | undefined {
+ *  by Anthropic say where their figure came from instead. An interaction of
+ *  another machine's was priced there, or is to be. */
+function costProvenance(v: TurnView, machine?: string): string | undefined {
   if (v.autoModeChecks !== undefined) return checksProvenance(v);
   if (v.webSearches !== undefined) {
     const searches =
@@ -449,6 +475,11 @@ function costProvenance(v: TurnView): string | undefined {
   if (v.cost.state === "upstream") return undefined;
   const model = v.model ?? "this model";
   const where = v.endpoint ? fmtEndpoint(v.endpoint) : "an unresolved endpoint";
+  if (machine) {
+    return v.cost.state === "unpriced"
+      ? `${machine} has no rate for ${model} at ${where}. Set one there to price it.`
+      : `Priced on ${machine}, at the rate that last applied there to ${model} at ${where}.`;
+  }
   const lines: string[] = [];
   if (v.cost.state === "recomputed") {
     lines.push(
@@ -843,6 +874,7 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   table.cost tr > :not(:first-child) { min-width: 7em; padding-left: 24px; text-align: right; }
   table.cost thead th { font-size: 12px; font-weight: 500; }
   table.cost tbody tr > * { padding-top: 5px; }
+  .machines { margin: 8px 0 0; }
   /* Grows from nothing into the height the other sections leave, so the page
      itself scrolls only once that falls short of the header and five rows.
      The page script holds the rows in view in place as rows arrive, which

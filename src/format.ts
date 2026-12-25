@@ -196,6 +196,24 @@ export function fmtClock(ms: number, nowMs: number): string {
   return `${date}, ${time}`;
 }
 
+/** How far something goes, to the minute: "10:31 AM" for today, "Dec 22, 10:31
+ *  AM" for another day of the year, and "Dec 22, 2025" for an earlier one. */
+export function fmtUpTo(ms: number, nowMs: number): string {
+  const at = new Date(ms);
+  const now = new Date(nowMs);
+  const day: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+  if (at.getFullYear() !== now.getFullYear()) {
+    return at.toLocaleDateString("en-US", { ...day, year: "numeric" });
+  }
+  const time = at.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return at.toDateString() === now.toDateString()
+    ? time
+    : `${at.toLocaleDateString("en-US", day)}, ${time}`;
+}
+
 /** Fixed-width local timestamp "YYYY-MM-DD HH:MM:SS" (24-hour). The uniform
  *  length keeps tabular rows aligned; unlike {@link fmtClock} it never
  *  abbreviates or switches format across days. */
