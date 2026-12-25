@@ -76,12 +76,6 @@
           "default": -1000001,
           "markdownDescription": "Status bar priority within the side set by `#claudeSpeedometer.statusBarAlignment#`. Higher = further left, lower = further right. The default puts the speedometer at that side's right end."
         },
-        "claudeSpeedometer.retentionDays": {
-          "type": "number",
-          "default": 7,
-          "scope": "machine",
-          "description": "Discard interactions older than this many days from the shared history file (~/.claude-speedometer/state.json). Daily cost totals, and which projects billed a provider other than Anthropic, are kept for 95 days regardless."
-        },
         "claudeSpeedometer.providers": {
           "type": "object",
           "default": {},

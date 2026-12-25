@@ -80,6 +80,19 @@ For what you are actually billed, see the [Claude Console](https://platform.clau
 - **Totals can miss some usage.**
   Requests are recorded only while a VS Code window is open, and only once telemetry is configured.
 
+## How Long History Is Kept
+
+The extension keeps its history for as long as Claude Code keeps its transcripts.
+That is 30 days, unless `cleanupPeriodDays` says otherwise in `~/.claude/settings.json` or in your organization's managed settings files.
+
+- **History goes by whole months.**
+  A month is deleted once all of it is older than that, except that this month and last month always stay.
+- **You are asked before a shorter period deletes anything.**
+  This includes the setting having been removed.
+  **Keep** goes on with the longer period, and **Delete** applies the shorter one.
+- **The stats tab lists the latest 200 interactions.**
+  Those beyond the latest 1,000 are in `~/.claude-speedometer/history/`, in a file of JSON lines for each month.
+
 ## Third-Party Providers
 
 Claude Code prices a model it does not know at its own default model's rate, so the extension does not show that figure.
@@ -156,7 +169,6 @@ The formats are described in [byokRecords.ts](src/byokRecords.ts), [webSearches.
 | `claudeSpeedometer.exportIntervalMs`       | `2000`     | How often Claude Code sends its telemetry, in ms. Like the port, it takes effect once telemetry is configured again.                                               |
 | `claudeSpeedometer.statusBarAlignment`     | `left`     | Side of the status bar the speedometer sits on, `left` or `right`.                                                                                                 |
 | `claudeSpeedometer.statusBarPriority`      | `-1000001` | Position within that side, where higher is further left.                                                                                                           |
-| `claudeSpeedometer.retentionDays`          | `7`        | How many days interactions stay listed. Daily cost totals are kept for 95 days regardless.                                                                         |
 | `claudeSpeedometer.providers`              | `{}`       | Rates for [Third-Party Providers](#third-party-providers).                                                                                                         |
 | `claudeSpeedometer.billingContextProvider` | `auto`     | Which extension to ask for your provider's endpoint and rates, where one manages them. `auto` finds it, `off` asks none, and an extension id asks only that one.   |
 

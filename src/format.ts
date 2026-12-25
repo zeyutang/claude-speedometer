@@ -209,10 +209,10 @@ export function fmtTimestamp(ms: number): string {
   );
 }
 
-/** {@link fmtTimestamp} without the year: "MM-DD HH:MM:SS". Retention is a
- *  handful of days, so the year is the one part of the stamp that never varies
- *  across the list, and dropping it buys a column's worth of width. Callers pair
- *  it with the full stamp on hover. */
+/** {@link fmtTimestamp} without the year: "MM-DD HH:MM:SS". The list holds the
+ *  newest interactions, so the year is the one part of the stamp that seldom
+ *  varies across it, and dropping it buys a column's worth of width. Callers
+ *  pair it with the full stamp on hover. */
 export function fmtTimestampShort(ms: number): string {
   const full = fmtTimestamp(ms);
   return full === "-" ? full : full.slice(5);

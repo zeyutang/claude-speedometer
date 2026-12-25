@@ -68,9 +68,15 @@ function withClock(
 function withAggregator(
   body: (agg: Aggregator) => void,
   billing?: BillingSource,
-  retentionDays?: number,
+  maxTurns?: number,
 ): void {
-  const agg = new Aggregator(billing, retentionDays);
+  const agg = new Aggregator(
+    billing,
+    undefined,
+    undefined,
+    undefined,
+    maxTurns,
+  );
   try {
     body(agg);
   } finally {
@@ -104,10 +110,23 @@ function send(
   );
 }
 
-/** Hand the history over to a new leader, for which no prompt is running, so
- *  that every one past retention is pruned. */
-function handOver(agg: Aggregator): void {
-  agg.load(JSON.parse(JSON.stringify(agg.snapshot())) as Snapshot);
+/** What a new leader publishes with room for only `kept` turns, no prompt
+ *  running for it. */
+function handOver(
+  snap: Snapshot,
+  kept: number,
+  billing?: BillingSource,
+): Snapshot {
+  let next = snap;
+  withAggregator(
+    (agg) => {
+      agg.load(JSON.parse(JSON.stringify(snap)) as Snapshot);
+      next = agg.snapshot(() => true);
+    },
+    billing,
+    kept,
+  );
+  return next;
 }
 
 const usd = (w: CostWindows): number[] =>
@@ -118,25 +137,21 @@ const NONE = [false, false, false, false];
 
 test("each column counts from midnight in its own time zone", () => {
   withClock(LA, NOW, () => {
-    withAggregator(
-      (agg) => {
-        // Powers of two, so that a total names the turns in it.
-        send(agg, "nov 30, 9 PM", "2026-12-01T05:00:00Z", 16);
-        send(agg, "sat, 11 PM", "2026-12-20T07:00:00Z", 8);
-        send(agg, "mon, 11:59 PM", "2026-12-22T07:59:59.999Z", 1);
-        send(agg, "tue, midnight", "2026-12-22T08:00:00Z", 2);
-        send(agg, "tue, 4:10 PM", "2026-12-23T00:10:00Z", 4);
-        const snap = agg.snapshot();
-        const local = costWindows(snap, Date.now(), "local");
-        assert.deepEqual(usd(local), [2 + 4, 1 + 2 + 4, 1 + 2 + 4 + 8, 16]);
-        const utc = costWindows(snap, Date.now(), "utc");
-        assert.deepEqual(usd(utc), [4, 1 + 2 + 4 + 8, 1 + 2 + 4 + 8 + 16, 0]);
-        assert.deepEqual(flag(local, "approximate"), NONE);
-        assert.deepEqual(flag(utc, "approximate"), NONE);
-      },
-      undefined,
-      60,
-    );
+    withAggregator((agg) => {
+      // Powers of two, so that a total names the turns in it.
+      send(agg, "nov 30, 9 PM", "2026-12-01T05:00:00Z", 16);
+      send(agg, "sat, 11 PM", "2026-12-20T07:00:00Z", 8);
+      send(agg, "mon, 11:59 PM", "2026-12-22T07:59:59.999Z", 1);
+      send(agg, "tue, midnight", "2026-12-22T08:00:00Z", 2);
+      send(agg, "tue, 4:10 PM", "2026-12-23T00:10:00Z", 4);
+      const snap = agg.snapshot();
+      const local = costWindows(snap, Date.now(), "local");
+      assert.deepEqual(usd(local), [2 + 4, 1 + 2 + 4, 1 + 2 + 4 + 8, 16]);
+      const utc = costWindows(snap, Date.now(), "utc");
+      assert.deepEqual(usd(utc), [4, 1 + 2 + 4 + 8, 1 + 2 + 4 + 8 + 16, 0]);
+      assert.deepEqual(flag(local, "approximate"), NONE);
+      assert.deepEqual(flag(utc, "approximate"), NONE);
+    });
   });
 });
 
@@ -234,25 +249,15 @@ test("a day keeps its split once its turns are pruned", () => {
     withAggregator((agg) => {
       send(agg, "nov 30, 9 PM", "2026-12-01T05:00:00Z", 1);
       send(agg, "dec 1, noon", "2026-12-01T20:00:00Z", 2);
-      // The first is past retention at the first of these times, and both are
-      // at the second.
-      for (const [later, kept] of [
-        ["2026-12-08T12:00:00Z", 1],
-        [NOW, 0],
-      ] as const) {
-        moveTo(later);
-        handOver(agg);
-        const snap = agg.snapshot();
+      let snap = agg.snapshot();
+      moveTo(NOW);
+      for (const kept of [1, 0]) {
+        snap = handOver(snap, kept);
         assert.equal(snap.turns.length, kept);
         const local = costWindows(snap, Date.now(), "local");
         assert.deepEqual(usd(local), [0, 0, 2, 1]);
         assert.deepEqual(flag(local, "approximate"), NONE);
       }
-      // It goes with its day.
-      moveTo("2027-06-01T00:00:00Z");
-      const aged = agg.snapshot();
-      assert.deepEqual(aged.dailyCost, {});
-      assert.deepEqual(aged.daySplits, {});
     });
   });
 });
@@ -279,8 +284,7 @@ test("an unpriced turn marks its window after it is pruned", () => {
       send(agg, "nov 30, 7 PM", "2026-12-01T03:00:00Z", 0, "some-model");
       send(agg, "dec 1, noon", "2026-12-01T20:00:00Z", 0, "some-model");
       moveTo("2026-12-08T12:00:00Z");
-      handOver(agg);
-      const snap = agg.snapshot();
+      const snap = handOver(agg.snapshot(), 1, UNPRICED);
       assert.equal(snap.turns.length, 1);
       const local = costWindows(snap, Date.now(), "local");
       assert.deepEqual(flag(local, "lowerBound"), [false, false, true, true]);

@@ -1,0 +1,127 @@
+// How long history is kept: Claude Code's `cleanupPeriodDays` from each place it
+// can be set, when it cannot be told, and which month it makes the first kept.
+
+import { after, afterEach, test } from "node:test";
+import * as assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { firstMonthKept } from "../retention";
+
+// The user's settings are under a home directory fixed when the module loads.
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "speedometer-period-"));
+process.env.HOME = HOME;
+after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+const { cleanupPeriodDays } =
+  require("../claudeSettings") as typeof import("../claudeSettings");
+
+const USER = path.join(HOME, ".claude", "settings.json");
+const MANAGED = path.join(HOME, "managed");
+const MANAGED_FILE = path.join(MANAGED, "managed-settings.json");
+const DROP_INS = path.join(MANAGED, "managed-settings.d");
+
+function write(file: string, content: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const text = typeof content === "string" ? content : JSON.stringify(content);
+  fs.writeFileSync(file, text);
+}
+const days = (n: unknown): unknown => ({ cleanupPeriodDays: n });
+const period = (): number | undefined => cleanupPeriodDays(MANAGED);
+
+afterEach(() => {
+  for (const dir of [path.dirname(USER), MANAGED]) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the period is Claude Code's default where no file or no key sets it", () => {
+  assert.equal(period(), 30);
+  write(USER, { env: {} });
+  write(MANAGED_FILE, {});
+  assert.equal(period(), 30);
+});
+
+test("managed settings go over the user's, the last drop-in first", () => {
+  write(USER, days(90));
+  assert.equal(period(), 90);
+  write(MANAGED_FILE, days(400));
+  assert.equal(period(), 400);
+  write(path.join(DROP_INS, "20-later.json"), days(200));
+  write(path.join(DROP_INS, "10-earlier.json"), days(100));
+  // Neither is one that Claude Code reads.
+  write(path.join(DROP_INS, ".30-hidden.json"), days(1));
+  write(path.join(DROP_INS, "40-notes.txt"), days(1));
+  assert.equal(period(), 200);
+});
+
+test("a period that cannot be told is no period, rather than the default", () => {
+  const unusable = [
+    "",
+    "{",
+    "[]",
+    '"30"',
+    ...[0, -1, 1.5, "30", null].map(days),
+  ];
+  for (const content of unusable) {
+    write(USER, content);
+    assert.equal(period(), undefined, JSON.stringify(content));
+  }
+  // The user's file has no say once the managed ones give the period.
+  write(MANAGED_FILE, days(60));
+  assert.equal(period(), 60);
+  for (const content of unusable) {
+    write(path.join(DROP_INS, "10.json"), content);
+    assert.equal(period(), undefined, `managed: ${JSON.stringify(content)}`);
+  }
+});
+
+test("a settings file that is there and cannot be read is not a missing one", () => {
+  fs.mkdirSync(USER, { recursive: true });
+  assert.equal(period(), undefined, "a folder in its place");
+  fs.rmdirSync(USER);
+  fs.symlinkSync(path.join(HOME, "unmounted", "settings.json"), USER);
+  assert.equal(period(), undefined, "a link to nowhere");
+  fs.unlinkSync(USER);
+  write(DROP_INS, "a file in place of the folder");
+  assert.equal(period(), undefined, "drop-ins that cannot be listed");
+});
+
+/** The first month kept at `iso` in a time zone. */
+function first(days: number, iso: string, zone = "UTC"): string {
+  const tz = process.env.TZ;
+  process.env.TZ = zone;
+  try {
+    return firstMonthKept(days, Date.parse(iso));
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
+}
+
+test("a month is kept until its last day is past the period", () => {
+  // November 30th ends 60 days before January 30th begins.
+  assert.equal(first(60, "2026-01-29T23:59:59Z"), "2025-11");
+  assert.equal(first(60, "2026-01-30T00:00:00Z"), "2025-12");
+  assert.equal(first(3_650, "2026-12-24T12:00:00Z"), "2016-12");
+  // Longer than any date goes back, as a setting to keep everything can be.
+  assert.equal(
+    first(Number.MAX_SAFE_INTEGER, "2026-12-24T12:00:00Z"),
+    "1970-01",
+  );
+});
+
+test("this month and last month are kept by the local time zone's months too", () => {
+  assert.equal(first(1, "2026-12-24T12:00:00Z"), "2026-11");
+  assert.equal(first(1, "2027-01-01T00:00:00Z"), "2026-12");
+  // Still December in Los Angeles, so that last month is November.
+  assert.equal(
+    first(1, "2027-01-01T07:00:00Z", "America/Los_Angeles"),
+    "2026-11",
+  );
+  assert.equal(
+    first(1, "2027-01-01T08:00:00Z", "America/Los_Angeles"),
+    "2026-12",
+  );
+  // December starts in Tokyo on November 30th in UTC.
+  assert.equal(first(1, "2027-01-15T00:00:00Z", "Asia/Tokyo"), "2026-11");
+});

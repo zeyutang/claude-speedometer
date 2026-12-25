@@ -140,7 +140,6 @@ function withRecord(body: (file: string) => void): void {
 function withAggregator(file: string, body: (agg: Aggregator) => void): void {
   const agg = new Aggregator(
     ON_PROVIDER,
-    7,
     NO_WEB_SEARCHES,
     new AutoModeCheckLog(file),
   );
@@ -335,7 +334,7 @@ test("a request ending at the very time of a check is the check's own", () => {
   }
 });
 
-test("a line whose session has no event yet waits, and is dropped once older than the retained history", () => {
+test("a line whose session has no event yet waits, and is given up on after seven days", () => {
   withRecord((file) => {
     withAggregator(file, (agg) => {
       fs.writeFileSync(
@@ -359,8 +358,8 @@ test("a line whose session has no event yet waits, and is dropped once older tha
     });
   });
 
-  // Its session's first request days later still counts it, until it is
-  // older than the seven days retained, when a write of the state lets it go.
+  // Its session's first request days later still counts it, until seven days
+  // have passed, when a write of the state lets it go.
   const realNow = Date.now;
   for (const [days, kept] of [
     [6.5, true],
@@ -529,7 +528,7 @@ test("a line whose prompt was pruned does not join a later prompt of its session
     withAggregator(file, (agg) => {
       send(agg, { id: "r1", prompt: "p1", atMs: T0 + 1_000 });
       // Rows enough after it for the cap on those retained, a thousand, to
-      // drop it, though it is well within the days retained.
+      // have it leave for its month's file.
       for (let i = 0; i < 1_000; i++) {
         send(agg, {
           id: `f${i}`,
@@ -540,7 +539,7 @@ test("a line whose prompt was pruned does not join a later prompt of its session
       }
       send(agg, { id: "r2", prompt: "p2", atMs: T0 + 5_000 });
       send(agg, { id: "r3", prompt: "p3", atMs: T0 + 6_000 });
-      const pruned = agg.snapshot();
+      const pruned = agg.snapshot(() => true);
       assert.equal(
         pruned.turns.some((t) => t.promptId === "p1"),
         false,
@@ -554,6 +553,51 @@ test("a line whose prompt was pruned does not join a later prompt of its session
       send(agg, { id: "r4", prompt: "p3", atMs: T0 + 7_000 });
       assert.deepEqual(checkRows(agg.snapshot()), []);
     });
+  });
+});
+
+test("a line counted in a row that has left is not counted again by the next leader", () => {
+  withRecord((file) => {
+    let snap: Snapshot | undefined;
+    const lead = (body: (agg: Aggregator) => void): Snapshot => {
+      withAggregator(file, (agg) => {
+        if (snap) agg.load(snap);
+        body(agg);
+        snap = JSON.parse(JSON.stringify(agg.snapshot(() => true))) as Snapshot;
+      });
+      return snap!;
+    };
+    fs.writeFileSync(file, line("req_c1", T0 + 2_000));
+    const first = lead((agg) =>
+      send(agg, { id: "r1", prompt: "p1", atMs: T0 + 3_000 }),
+    );
+    assertCheckRow(checkRowOf(first, "p1"), ["req_c1"]);
+
+    // Under the next, rows enough of another session for all of this one's to
+    // leave.
+    const second = lead((agg) => {
+      for (let i = 0; i < 1_000; i++) {
+        send(agg, {
+          id: `f${i}`,
+          prompt: `f${i}`,
+          session: OTHER_SESSION,
+          atMs: T0 + 4_000 + i,
+        });
+      }
+    });
+    assert.ok(!second.turns.some((t) => t.sessionId === SESSION));
+
+    // The one after reads the record from its start, and the session goes on.
+    fs.appendFileSync(file, line("req_c2", T0 + 7_500));
+    const third = lead((agg) =>
+      send(agg, { id: "r2", prompt: "p2", atMs: T0 + 8_000 }),
+    );
+    assertCheckRow(checkRowOf(third, "p2"), ["req_c2"]);
+    assert.equal(checkRows(third).length, 1);
+    assertUsd(
+      third.dailyCost?.[DAY] ?? 0,
+      1_002 * atMainRate(MAIN_TOKENS) + 2 * CHECK_COST,
+    );
   });
 });
 

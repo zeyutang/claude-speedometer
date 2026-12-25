@@ -76,14 +76,10 @@ async function draw(): Promise<Displays> {
   try {
     const store = new SpeedStore();
     const billing = run(new BillingService("zeyutang.claude-speedometer"));
-    const aggregator = run(
-      new Aggregator(billing, undefined, undefined, undefined, 0),
-    );
+    const aggregator = run(new Aggregator(billing, undefined, undefined, 0));
     for (const { atMs, attrs } of sampleRequests()) {
       Date.now = () => atMs;
       aggregator.handleEvent("api_request", attrs, atMs);
-      // Banks each day's cost before its requests are old enough to be dropped.
-      aggregator.snapshot();
     }
     Date.now = () => NOW;
     // An interaction completes once its session has been quiet for a while,

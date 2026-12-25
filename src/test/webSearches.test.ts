@@ -136,7 +136,7 @@ function withAggregator(
   file: string,
   body: (agg: Aggregator) => void,
 ): void {
-  const agg = new Aggregator(billing, 7, new WebSearchLog(file));
+  const agg = new Aggregator(billing, new WebSearchLog(file));
   try {
     body(agg);
   } finally {

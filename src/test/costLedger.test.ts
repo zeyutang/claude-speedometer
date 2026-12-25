@@ -49,20 +49,29 @@ function provider(rates: Record<string, number>): BillingSource {
   };
 }
 
-function aggregator(billing?: BillingSource, retentionDays?: number) {
-  const agg = new Aggregator(billing, retentionDays);
+function aggregator(billing?: BillingSource, maxTurns?: number) {
+  const agg = new Aggregator(
+    billing,
+    undefined,
+    undefined,
+    undefined,
+    maxTurns,
+  );
   made.push(agg);
   return agg;
 }
 
+/** Takes the turns past the cap, as a leader's month files do. */
+const TAKEN = (): boolean => true;
+
 /** A window that takes over from `snap`, for which no prompt is running, so
- *  that every one past retention is pruned. */
+ *  that every one past the cap can leave. */
 function takeOver(
   snap: Snapshot,
   billing?: BillingSource,
-  retentionDays?: number,
+  maxTurns?: number,
 ): Aggregator {
-  const agg = aggregator(billing, retentionDays);
+  const agg = aggregator(billing, maxTurns);
   agg.load(JSON.parse(JSON.stringify(snap)) as Snapshot);
   return agg;
 }
@@ -140,12 +149,12 @@ test("an unpriced turn running past midnight marks only the day it ends on", () 
 });
 
 test("a turn that goes on after its day has lost turns leaves that day too", () => {
-  // With half a day of retention, and taken over once "a" has ended.
-  const first = aggregator(undefined, 0.5);
+  // With room for one turn, and taken over once "a" has ended.
+  const first = aggregator();
   send(first, "a", "2026-12-21T01:00:00Z");
-  const agg = takeOver(first.snapshot(), undefined, 0.5);
+  const agg = takeOver(first.snapshot(), undefined, 1);
   send(agg, "p", "2026-12-21T23:58:00Z");
-  const before = agg.snapshot();
+  const before = agg.snapshot(TAKEN);
   assert.equal(before.turns.length, 1);
   assert.deepEqual(days(before), { "2026-12-21": "2" });
   send(agg, "p", "2026-12-22T00:03:00Z");
@@ -155,9 +164,9 @@ test("a turn that goes on after its day has lost turns leaves that day too", () 
   });
 });
 
-for (const [unpricedAt, pricedAt, later] of [
-  ["03:00", "20:00", "12:00"],
-  ["03:01", "03:13", "03:05"], // within one quarter hour
+for (const [unpricedAt, pricedAt] of [
+  ["03:00", "20:00"],
+  ["03:01", "03:13"], // within one quarter hour
 ]) {
   test(`a day stays marked once its unpriced turn is pruned (${unpricedAt}, ${pricedAt})`, () => {
     const billing = provider({ rated: 2 });
@@ -167,11 +176,8 @@ for (const [unpricedAt, pricedAt, later] of [
     const both = first.snapshot();
     assert.deepEqual(days(both), { "2026-12-10": "2+" });
 
-    // The unpriced turn is past retention, the priced one not yet.
-    nowMs = Date.parse(`2026-12-17T${later}:00Z`);
-    let agg = takeOver(both, billing);
-    agg.snapshot();
-    const one = agg.snapshot();
+    // There is room for the later turn alone, which is the priced one.
+    const one = takeOver(both, billing, 1).snapshot(TAKEN);
     assert.deepEqual(
       one.turns.map((t) => t.promptId),
       ["p"],
@@ -180,10 +186,9 @@ for (const [unpricedAt, pricedAt, later] of [
     assert.deepEqual(splitOf(one, "2026-12-10")?.unpriced, ["03:00"]);
 
     // Nor does another leader, or the end of the priced turn, clear the mark.
-    agg = takeOver(one, billing);
-    assert.deepEqual(days(agg.snapshot()), { "2026-12-10": "2+" });
-    nowMs = Date.parse("2026-12-18T12:00:00Z");
-    const none = agg.snapshot();
+    const next = takeOver(one, billing).snapshot(TAKEN);
+    assert.deepEqual(days(next), { "2026-12-10": "2+" });
+    const none = takeOver(next, billing, 0).snapshot(TAKEN);
     assert.equal(none.turns.length, 0);
     assert.deepEqual(days(none), { "2026-12-10": "2+" });
     assert.deepEqual(days(takeOver(none, billing).snapshot()), days(none));
@@ -195,11 +200,9 @@ test("a pruned unpriced turn outlives another of its quarter hour being priced",
   const first = aggregator(provider(rates));
   send(first, "a", "2026-12-10T03:01:00Z", "m");
   send(first, "b", "2026-12-10T03:13:00Z", "m");
-  const second = takeOver(first.snapshot(), provider(rates));
   // The snapshot that prunes "a" is the one the next leader starts from, and
   // only then is "b" priced.
-  nowMs = Date.parse("2026-12-17T03:05:00Z");
-  const snap = second.snapshot();
+  const snap = takeOver(first.snapshot(), provider(rates), 1).snapshot(TAKEN);
   assert.equal(snap.turns.length, 1);
   const third = takeOver(snap, provider(rates));
   rates.m = 3;
@@ -226,13 +229,8 @@ test("a day keeps its total as its turns are pruned and their rate goes", () => 
   send(first, "b", "2026-12-10T20:00:00Z", "m");
   let snap = first.snapshot();
   delete rates.m;
-  for (const [later, kept] of [
-    ["2026-12-10T21:00:00Z", 2],
-    ["2026-12-17T12:00:00Z", 1],
-    ["2026-12-18T12:00:00Z", 0],
-  ] as const) {
-    nowMs = Date.parse(later);
-    snap = takeOver(snap, provider(rates)).snapshot();
+  for (const kept of [2, 1, 0]) {
+    snap = takeOver(snap, provider(rates), kept).snapshot(TAKEN);
     assert.equal(snap.turns.length, kept);
     assert.deepEqual(days(snap), { "2026-12-10": "4" });
     assert.deepEqual(splitOf(snap, "2026-12-10"), {
@@ -242,18 +240,20 @@ test("a day keeps its total as its turns are pruned and their rate goes", () => 
   }
 });
 
-test("a day keeps the cost of a turn that the cap on turns drops", () => {
-  // "long" is the first of 1,001 turns taken in and so the one dropped, though a
-  // turn of the day before it is retained.
+test("a day keeps the cost of the turns that the cap on turns drops", () => {
+  // "early" is taken in second of the 1,001, and is the first to have ended.
   const first = aggregator();
-  send(first, "long", "2026-12-11T02:00:00Z");
+  send(first, "late", "2026-12-11T04:00:00Z");
   send(first, "early", "2026-12-10T23:00:00Z");
   for (let i = 0; i < 999; i++) send(first, `t${i}`, "2026-12-11T03:00:00Z");
   let snap = first.snapshot();
+  assert.equal(snap.turns.length, 1_001, "dropped with no file to go to");
   for (let leader = 0; leader < 2; leader++) {
-    snap = takeOver(snap).snapshot();
-    assert.equal(snap.turns.length, 1_000);
-    assert.ok(!snap.turns.some((t) => t.promptId === "long"));
+    snap = takeOver(snap).snapshot(TAKEN);
+    // A hundred at once, so that the next hundred change nothing.
+    assert.equal(snap.turns.length, 901);
+    const kept = new Set(snap.turns.map((t) => t.promptId));
+    assert.ok(kept.has("late") && !kept.has("early"), "not the oldest");
     assert.deepEqual(days(snap), { "2026-12-10": "1", "2026-12-11": "1000" });
   }
 });
@@ -264,9 +264,8 @@ test("a corrected rate reaches every turn still retained", () => {
   send(first, "a", "2026-12-10T03:00:00Z", "m");
   send(first, "b", "2026-12-10T20:00:00Z", "m");
   send(first, "c", "2026-12-11T10:00:00Z", "m");
-  nowMs = Date.parse("2026-12-17T12:00:00Z");
-  const agg = takeOver(first.snapshot(), provider(rates));
-  assert.deepEqual(days(agg.snapshot()), {
+  const agg = takeOver(first.snapshot(), provider(rates), 2);
+  assert.deepEqual(days(agg.snapshot(TAKEN)), {
     "2026-12-10": "8",
     "2026-12-11": "4",
   });
@@ -339,9 +338,8 @@ test("a day banked by a build that kept no splits keeps its total and its mark",
   // Neither has a split that its turns could give in full.
   assert.deepEqual(Object.keys(splitsFromTurns(snap)), ["2026-12-12"]);
   let next: Snapshot = { ...snap, daySplits: splitsFromTurns(snap) };
-  for (const later of ["2026-12-13T00:00:00Z", "2026-12-25T00:00:00Z"]) {
-    nowMs = Date.parse(later);
-    next = takeOver(next, billing).snapshot();
+  for (const kept of [3, 0]) {
+    next = takeOver(next, billing, kept).snapshot(TAKEN);
     assert.deepEqual(days(next), banked);
     assert.deepEqual(Object.keys(next.daySplits ?? {}), ["2026-12-12"]);
   }
@@ -359,4 +357,51 @@ test("a day banked without a split is unmarked once its unpriced turn prices", (
   assert.deepEqual(days(agg.snapshot()), { "2026-12-10": "2+" });
   rates.late = 3;
   assert.deepEqual(days(agg.snapshot()), { "2026-12-10": "5" });
+});
+
+test("a day past 95 days keeps its total and its mark, without its split", () => {
+  const rates: Record<string, number> = { m: 2 };
+  const first = aggregator(provider(rates));
+  // Of each kind of turn, one is pruned and one retained.
+  send(first, "a", "2026-08-10T03:00:00Z", "m");
+  send(first, "u", "2026-08-10T03:05:00Z", "unrated");
+  send(first, "b", "2026-08-10T20:00:00Z", "m");
+  send(first, "v", "2026-08-10T20:05:00Z", "late");
+  send(first, "new", "2026-12-10T12:00:00Z", "m");
+  let snap = takeOver(first.snapshot(), provider(rates), 3).snapshot(TAKEN);
+  assert.deepEqual(
+    snap.turns.map((t) => t.promptId),
+    ["b", "v", "new"],
+  );
+  for (let leader = 0; leader < 3; leader++) {
+    assert.deepEqual(days(snap), { "2026-08-10": "4+", "2026-12-10": "2" });
+    assert.deepEqual(Object.keys(snap.daySplits ?? {}), ["2026-12-10"]);
+    snap = takeOver(snap, provider(rates)).snapshot();
+  }
+  // A rate still reaches the retained turns, and the pruned one that never had
+  // any still leaves the day marked.
+  Object.assign(rates, { m: 3, late: 5 });
+  snap = takeOver(snap, provider(rates)).snapshot();
+  assert.deepEqual(days(snap), { "2026-08-10": "10+", "2026-12-10": "3" });
+
+  // Nor does the rest leaving change it, a year on.
+  nowMs = Date.parse("2027-12-10T12:00:00Z");
+  snap = takeOver(snap, provider(rates), 0).snapshot(TAKEN);
+  assert.equal(snap.turns.length, 0);
+  assert.deepEqual(days(snap), { "2026-08-10": "10+", "2026-12-10": "3" });
+  assert.deepEqual(snap.daySplits, {});
+  assert.deepEqual(days(takeOver(snap).snapshot()), days(snap));
+});
+
+test("a day past 95 days is unmarked once its one unpriced turn prices", () => {
+  const rates: Record<string, number> = { m: 2 };
+  const first = aggregator(provider(rates));
+  send(first, "a", "2026-08-10T03:00:00Z", "m");
+  send(first, "v", "2026-08-10T20:05:00Z", "late");
+  nowMs = Date.parse("2026-12-10T12:00:00Z");
+  const snap = takeOver(first.snapshot(), provider(rates), 1).snapshot(TAKEN);
+  assert.deepEqual(days(snap), { "2026-08-10": "2+" });
+  rates.late = 5;
+  const next = takeOver(snap, provider(rates)).snapshot();
+  assert.deepEqual(days(next), { "2026-08-10": "7" });
 });

@@ -643,8 +643,8 @@ function readRequestTokens(entry: unknown): TokenCounts | undefined {
 
 /**
  * What to show for a turn's cost, derived at render time rather than baked at
- * ingest: turns are retained for days, so a later correction to the price table
- * has to be able to fix history that was already recorded.
+ * ingest: turns are retained for months, so a later correction to the price
+ * table has to be able to fix history that was already recorded.
  *
  * A rate readable now always wins, so a correction still reaches history. Only
  * when none is does the turn fall back to the rate that last priced it, and

@@ -235,31 +235,56 @@ export interface Snapshot {
   // per-turn rate, 5 the per-request counts and a rate's long-prompt tier, 6
   // the rows of web searches run on Anthropic's API and the WebSearch requests
   // a row keeps for a record that lands late, 7 the rows of auto mode checks
-  // run on Anthropic's API, 8 the day splits below. All are additions, so an
-  // older build still reads a newer snapshot and a newer build an older one.
-  // Nothing gates on this number, which is kept as a record.
+  // run on Anthropic's API, 8 the day splits below, 9 the period that history is
+  // kept for, with every day of it in the ledger, and how far turns have left
+  // for their months' files. All are additions, so an older build still reads a
+  // newer snapshot and a newer build an older one. Nothing gates on this
+  // number, which is kept as a record.
   version: number;
   updatedMs: number;
   displayId?: string;
+  // The newest turns, those before them being in their months' files (see
+  // `./history`).
   turns: Turn[];
+  // When the latest of the turns that have left for their months' files ended.
+  // An auto mode check no later than that may be counted in one of them.
+  filedMs?: number;
   // Running cost (USD) per UTC calendar day, keyed "YYYY-MM-DD". Banked as
-  // events arrive and kept beyond the per-turn retention, so Today/Week/Month
-  // totals stay accurate even after old turns are pruned.
+  // events arrive and kept after a day's turns have left, for as long as
+  // history is, so that totals do not depend on which turns are retained.
   dailyCost?: Record<string, number>;
   // UTC days ("YYYY-MM-DD") whose banked total leaves out a turn that no rate,
   // current or remembered, could put a figure on. Such a turn contributes
   // nothing, so the day, and any window containing it, is a lower bound rather
-  // than a total.
+  // than a total. A day that both a pruned turn and a retained one leave so is
+  // listed twice, as a quarter hour is in a split, so that the pruned turns'
+  // part can be told apart once the day has no split.
   unpricedDays?: string[];
   // How each of those days falls across its hours, which is what a local day is
-  // summed from (see DaySplit). A day banked by a build that kept no split has
-  // none, unless all of its turns are still retained.
+  // summed from (see DaySplit). A day too old for any window to cut has none,
+  // nor does one banked by a build that kept no split, unless all of its turns
+  // are still retained.
   daySplits?: Record<string, DaySplit>;
+  // How long history is kept, as far as that is settled.
+  retention?: Retention;
   // Project directories whose traffic has been attributed anywhere other than
   // Anthropic, mapped to the epoch ms that was last seen. Persisted because it
   // has to outlive the turns that evidenced it: the gap it closes opens exactly
   // when the configuration naming the gateway has gone missing.
   gatewayWorkspaces?: Record<string, number>;
+}
+
+/** How long history is kept, as settled with the user (see `./retention`). Each
+ *  period is in days, as Claude Code's `cleanupPeriodDays` gives it. */
+export interface Retention {
+  /** The period last in force. Absent until one has been. */
+  days?: number;
+  /** The shorter ones that the user chose to keep history from, which are not
+   *  asked about again. */
+  declined?: number[];
+  /** The shorter one whose question was last closed without an answer, and the
+   *  process id of the VS Code it was closed in, which does not ask again. */
+  closed?: { days: number; pid: number };
 }
 
 /** How one UTC day of the cost ledger falls across its hours, by the quarter
@@ -285,6 +310,12 @@ export function utcDayKey(ms: number): string {
   const m = String(d.getUTCMonth() + 1).padStart(2, "0");
   const day = String(d.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+/** UTC calendar-month key ("YYYY-MM") for an epoch-ms instant. A day key sorts
+ *  before it exactly when the day is in an earlier month. */
+export function utcMonthKey(ms: number): string {
+  return utcDayKey(ms).slice(0, 7);
 }
 
 /** Key ("HH:MM") of the quarter hour of UTC that an epoch-ms instant is in. */

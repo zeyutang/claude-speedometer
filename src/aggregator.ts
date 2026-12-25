@@ -20,12 +20,15 @@ import {
   subtractSplit,
   turnKey,
   utcDayKey,
+  utcMonthKey,
 } from "./types";
 import {
   ANTHROPIC_DEFAULT_ENDPOINT,
   BillingContext,
   BillingSource,
   NO_BILLING_SOURCE,
+  PriceTable,
+  PricedCost,
   RequestRoute,
   RequestTokens,
   costBasisFor,
@@ -47,17 +50,21 @@ import { isWithinDir, resolveWorkspace } from "./workspace";
 // update and re-parsed by each window, so this bounds that file's size: ~1k
 // turn records come to well under a megabyte, plus some 25 bytes for each
 // request of a locally priced turn, which keeps every request's counts, and
-// some 30 for each auto mode check, whose key its row keeps. Age-based
-// retention (retentionDays) still applies, so the effective history is
-// whichever limit is reached first.
+// some 30 for each auto mode check, whose key its row keeps. Older turns leave
+// for their months' files (see `./history`).
 const MAX_TURNS = 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
-// How many days of the daily-cost ledger to keep. Last Month reaches furthest
-// back of the windows shown: its first day sits up to 61 days behind today (a
-// 31-day previous month, viewed on the 31st of a 31-day one), so this leaves a
-// full month of headroom. Each day's split takes some 30 bytes for each quarter
-// hour a turn ended in, about a kilobyte for a day of steady use.
-const COST_LEDGER_DAYS = 95;
+// How many days back a day of the cost ledger keeps its split, which is needed
+// only where a window's edge cuts the day. Last Month reaches furthest back of
+// the windows shown: its first day sits up to 61 days behind today (a 31-day
+// previous month, viewed on the 31st of a 31-day one), so this leaves a full
+// month of headroom. A split takes some 30 bytes for each quarter hour a turn
+// ended in, about a kilobyte for a day of steady use, where the day's figure,
+// kept for as long as history is, takes some 35.
+const SPLIT_DAYS = 95;
+// How many days a web-search or auto mode check record can wait for the request
+// it belongs to before it is given up on.
+const LATE_RECORD_DAYS = 7;
 // The most web-search records, and the most auto mode check records, held
 // while their requests are awaited. A record whose request never reaches the
 // receiver waits until it is too old to apply.
@@ -71,6 +78,10 @@ type SearchRow = Turn & { webSearch: WebSearches };
 /** A row of auto mode checks run on Anthropic's API (see
  *  `Turn.autoModeChecks`). */
 type CheckRow = Turn & { autoModeChecks: AutoModeChecks };
+
+/** Puts turns of one UTC month in that month's file, and says whether they are
+ *  there. */
+export type FileTurns = (month: string, turns: readonly Turn[]) => boolean;
 
 /** What the retained rows show of one session's requests, for placing an
  *  auto mode check (see `Aggregator.applyHeldChecks`). */
@@ -147,17 +158,26 @@ export class Aggregator extends EventEmitter {
   // UTC days holding at least one turn that no rate, current or remembered, can
   // put a figure on. Those turns bank no dollars, so without this marker a day
   // of unpriced work would read as a free one instead of as an understated one.
-  private unpricedDays = new Set<string>();
+  // Listed as `Snapshot.unpricedDays` is.
+  private unpricedDays: string[] = [];
   // How each of those days falls across its hours, for summing the days of the
-  // local time zone. A day whose split was never known has none.
+  // local time zone. A day past SPLIT_DAYS, or whose split was never known, has
+  // none.
   private daySplits = new Map<string, DaySplit>();
   // The part of each of those days that is its pruned turns', each counted at
   // its cost when it was dropped. Kept apart because the day's figure alone
-  // cannot say how much of it is theirs, and nothing else is left of them.
+  // cannot say how much of it is theirs, and their months' files are not read
+  // for it.
   private prunedSplits = new Map<string, DaySplit>();
-  // The same where that part has no split, having been banked by a build that
-  // kept none: only what it comes to, and whether an unpriced turn is in it.
+  // The same where that part has no split, the day being past SPLIT_DAYS or
+  // banked by a build that kept none: only what it comes to, and whether an
+  // unpriced turn is in it.
   private unsplitDays = new Map<string, { usd: number; unpriced: boolean }>();
+  // The first UTC month of the history, those before it having been let go of
+  // (see `keepFrom`). Empty until a cleanup says.
+  private firstMonth = "";
+  // When the latest of the turns that left for their months' files ended.
+  private filedMs = 0;
   // Project directories whose traffic has been attributed anywhere other than
   // Anthropic, mapped to when that was last seen. Shuts the model-id fallback
   // for those directories; see `reconcileHistory`.
@@ -176,10 +196,10 @@ export class Aggregator extends EventEmitter {
 
   constructor(
     private readonly billing: BillingSource = NO_BILLING_SOURCE,
-    private readonly retentionDays = 7,
     private readonly searchLog: WebSearchSource = NO_WEB_SEARCHES,
     private readonly checkLog: AutoModeCheckSource = NO_AUTO_MODE_CHECKS,
-    private readonly settleMs = 3000
+    private readonly settleMs = 3000,
+    private readonly maxTurns = MAX_TURNS
   ) {
     super();
   }
@@ -521,7 +541,8 @@ export class Aggregator extends EventEmitter {
   /** Take in the web searches recorded since the last read, passing over
    *  those a row of searches already holds, as every search applied before a
    *  leader takes over is when it reads the record again, and those too old
-   *  for any retained row to hold their requests. */
+   *  for their requests to be awaited. One whose row has left for its month's
+   *  file finds no request to take, and waits until it is too old. */
   private readSearches(): void {
     const fresh = this.searchLog.readNew();
     if (fresh.length === 0) return;
@@ -679,9 +700,11 @@ export class Aggregator extends EventEmitter {
 
   /** Take in the auto mode checks recorded since the last read, passing over
    *  those a row of checks already holds, as every check counted before a
-   *  leader takes over is when it reads the record again, and those older
-   *  than the retained history. Each is counted at once where the retained
-   *  rows already hold its request, and held otherwise. */
+   *  leader takes over is when it reads the record again, those no later than
+   *  the turns that left for their months' files, one of which may hold them,
+   *  and those too old for their requests to be awaited.
+   *  Each is counted at once where the retained rows already hold its request,
+   *  and held otherwise. */
   private readChecks(): void {
     const fresh = this.checkLog.readNew();
     if (fresh.length === 0) return;
@@ -691,7 +714,8 @@ export class Aggregator extends EventEmitter {
     }
     const cutoff = this.checkCutoff();
     for (const check of fresh) {
-      if (held.has(check.key) || check.atMs < cutoff) continue;
+      if (held.has(check.key) || check.atMs <= this.filedMs) continue;
+      if (check.atMs < cutoff) continue;
       this.pendingChecks.set(check.key, check);
     }
     this.applyHeldChecks();
@@ -840,30 +864,57 @@ export class Aggregator extends EventEmitter {
     const prices = this.billing.prices();
     const retained = new Map<string, DaySplit>();
     for (const t of this.turns.values()) {
-      const cost = priceTurn(t, prices);
-      addToSplit(retained, t, cost);
-      if (cost.state === "unpriced") continue;
-      if (cost.state === "recomputed") t.lastRate = cost.rate;
-      if (cost.state !== "upstream") t.lastPricedUsd = cost.usd;
+      addToSplit(retained, t, this.priceOf(t, prices));
     }
+    const splitFrom = utcDayKey(Date.now() - SPLIT_DAYS * DAY_MS);
+    this.unsplitBefore(splitFrom);
     this.dailyCost.clear();
-    this.unpricedDays.clear();
+    this.unpricedDays = [];
     this.daySplits.clear();
     for (const key of new Set([
       ...this.unsplitDays.keys(),
       ...this.prunedSplits.keys(),
       ...retained.keys(),
     ])) {
-      const split = addSplits(this.prunedSplits.get(key), retained.get(key));
+      if (key < this.firstMonth) continue;
+      const pruned = this.prunedSplits.get(key);
+      const rest = retained.get(key);
       const unsplit = this.unsplitDays.get(key);
+      const split = addSplits(pruned, rest);
       const usd = splitTotal(split) + (unsplit?.usd ?? 0);
       if (usd > 0) this.dailyCost.set(key, usd);
-      if (split.unpriced.length > 0 || unsplit?.unpriced) {
-        this.unpricedDays.add(key);
+      if (unsplit?.unpriced || pruned?.unpriced.length) {
+        this.unpricedDays.push(key);
       }
-      if (!unsplit) this.daySplits.set(key, split);
+      if (rest?.unpriced.length) this.unpricedDays.push(key);
+      if (!unsplit && key >= splitFrom) this.daySplits.set(key, split);
     }
-    this.pruneDailyCost();
+  }
+
+  /** What a turn costs now, noted on it with the rate, which is what later
+   *  pricing and the next leader go by (see {@link Turn.lastRate} and
+   *  {@link Turn.lastPricedUsd}). */
+  private priceOf(t: Turn, prices: PriceTable): PricedCost {
+    const cost = priceTurn(t, prices);
+    if (cost.state === "recomputed") t.lastRate = cost.rate;
+    if (cost.state === "recomputed" || cost.state === "remembered") {
+      t.lastPricedUsd = cost.usd;
+    }
+    return cost;
+  }
+
+  /** Keep only the figure and the mark of what is pruned of each day before
+   *  `day`, which no window's edge can cut any more. */
+  private unsplitBefore(day: string): void {
+    for (const [key, split] of this.prunedSplits) {
+      if (key >= day) continue;
+      const before = this.unsplitDays.get(key);
+      this.unsplitDays.set(key, {
+        usd: (before?.usd ?? 0) + splitTotal(split),
+        unpriced: before?.unpriced || split.unpriced.length > 0,
+      });
+      this.prunedSplits.delete(key);
+    }
   }
 
   /**
@@ -875,8 +926,11 @@ export class Aggregator extends EventEmitter {
     this.unsplitDays.clear();
     const retained = bankedSplits(snap.turns);
     const daily = snap.dailyCost ?? {};
-    const marked = new Set(snap.unpricedDays);
-    for (const key of new Set([...Object.keys(daily), ...marked])) {
+    const marks = new Map<string, number>();
+    for (const key of snap.unpricedDays ?? []) {
+      marks.set(key, (marks.get(key) ?? 0) + 1);
+    }
+    for (const key of new Set([...Object.keys(daily), ...marks.keys()])) {
       const turns = retained.get(key) ?? { usd: {}, unpriced: [] };
       const split = snap.daySplits?.[key];
       if (split && accountsForDay(snap, key, split)) {
@@ -886,88 +940,116 @@ export class Aggregator extends EventEmitter {
         }
         continue;
       }
-      // Banked by a build that kept no split, or changed by hand since.
+      // Past SPLIT_DAYS, banked by a build that kept no split, or changed by
+      // hand since. Of its marks, one is its retained turns' where any of them
+      // is unpriced, and any other its pruned ones'.
       const usd = Math.max(0, (daily[key] ?? 0) - splitTotal(turns));
-      const unpriced = marked.has(key) && turns.unpriced.length === 0;
+      const own = turns.unpriced.length > 0 ? 1 : 0;
+      const unpriced = (marks.get(key) ?? 0) > own;
       if (usd > ROUNDING_USD || unpriced) {
         this.unsplitDays.set(key, { usd, unpriced });
       }
     }
   }
 
-  /** Drop ledger days older than the cost-retention window. */
-  private pruneDailyCost(): void {
-    const cutoffKey = utcDayKey(Date.now() - COST_LEDGER_DAYS * DAY_MS);
-    for (const days of [
-      this.dailyCost,
-      this.unpricedDays,
-      this.daySplits,
-      this.prunedSplits,
-      this.unsplitDays,
-    ]) {
-      for (const key of days.keys()) {
-        if (key < cutoffKey) days.delete(key);
-      }
-    }
-  }
-
-  /** Drop remembered gateway directories not seen within the ledger's horizon.
-   *  Sharing that horizon keeps one retention story: a directory is remembered
-   *  for as long as a day of its spend could still be on display. */
+  /** Drop remembered gateway directories not seen for as long as a day keeps its
+   *  split, which is longer than a day of their spend can still be in a total
+   *  shown. */
   private pruneGatewayWorkspaces(): void {
-    const cutoff = Date.now() - COST_LEDGER_DAYS * DAY_MS;
+    const cutoff = Date.now() - SPLIT_DAYS * DAY_MS;
     for (const [dir, seen] of this.gatewayWorkspaces) {
       if (seen < cutoff) this.gatewayWorkspaces.delete(dir);
     }
   }
 
-  /** The time before which a web search's request is older than every row
-   *  retention keeps, with a day to spare for a prompt that began before the
-   *  cutoff and is retained by its later requests. */
+  /** The time before which a web search is given up on, a day before an auto
+   *  mode check of the same age is: its request is found by its id, which is
+   *  right however late it comes. */
   private searchCutoff(): number {
-    return Date.now() - (this.retentionDays + 1) * DAY_MS;
+    return Date.now() - (LATE_RECORD_DAYS + 1) * DAY_MS;
   }
 
-  /** The time before which an auto mode check is older than the retained
-   *  history. A row of checks takes its checks' own times, unlike a row of
-   *  searches, which takes its requests', so no day is spared: a check older
-   *  than this would make a row pruned as soon as it was made. */
+  /** The time before which an auto mode check is given up on. */
   private checkCutoff(): number {
-    return Date.now() - this.retentionDays * DAY_MS;
+    return Date.now() - LATE_RECORD_DAYS * DAY_MS;
   }
 
-  /** Apply retention. Each turn dropped is counted in {@link prunedSplits}, at
-   *  its cost or as unpriced, on the day it ended on. */
+  /** The turns that may be let go of: all but the one displayed and those of a
+   *  running prompt, which are held as a whole, since dropping one row of a
+   *  prompt that is still accumulating would let its requests be counted
+   *  again. */
+  private settledTurns(): Turn[] {
+    const running = new Set(this.runningBySession.values());
+    return [...this.turns.values()].filter(
+      (t) => turnKey(t) !== this.displayId && !running.has(t.promptId)
+    );
+  }
+
+  /** Let go of what no longer counts: the months before the history's first,
+   *  turns and daily costs alike, and the records and remembered directories
+   *  past their time. Every window runs this at each attempt to lead, so it
+   *  writes nothing. */
   private prune(): void {
     this.pruneGatewayWorkspaces();
     prunePending(this.pendingSearches, this.searchCutoff());
     prunePending(this.pendingChecks, this.checkCutoff());
-    const cutoff = Date.now() - this.retentionDays * DAY_MS;
-    // Running prompts, protected as a whole: dropping one row of a prompt that
-    // is still accumulating would let its requests be counted again.
-    const running = new Set(this.runningBySession.values());
-    const prices = this.billing.prices();
-    const drop = (key: string, t: Turn): void => {
-      this.turns.delete(key);
-      addToSplit(this.prunedSplits, t, priceTurn(t, prices));
-    };
-    for (const [key, t] of this.turns) {
-      // Never drop a running or the displayed turn by age.
-      if (running.has(t.promptId) || key === this.displayId) continue;
-      if (t.lastMs < cutoff) drop(key, t);
+    for (const t of this.settledTurns()) {
+      const month = utcMonthKey(t.lastMs);
+      if (month < this.firstMonth) this.turns.delete(turnKey(t));
     }
-    // Cap total size, evicting oldest first but never a running/displayed turn.
-    while (this.turns.size > MAX_TURNS) {
-      let evicted = false;
-      for (const [key, t] of this.turns) {
-        if (running.has(t.promptId) || key === this.displayId) continue;
-        drop(key, t);
-        evicted = true;
-        break;
+    for (const days of [this.prunedSplits, this.unsplitDays]) {
+      for (const key of days.keys()) {
+        if (key < this.firstMonth) days.delete(key);
       }
-      if (!evicted) break; // only protected turns remain
     }
     this.pruneSeenRequests();
+  }
+
+  /**
+   * Have the oldest turns leave for their months' files once more than the cap
+   * are retained, a tenth of it at a time so that a file does not change with
+   * every interaction. Each that `file` takes leaves its part of its day in
+   * {@link prunedSplits}, at its cost or as unpriced. Those it does not take
+   * stay, and are tried again at the next write.
+   */
+  private fileOldest(file: FileTurns): void {
+    const over = this.turns.size - this.maxTurns;
+    if (over <= 0) return;
+    const oldest = this.settledTurns()
+      .sort((a, b) => a.lastMs - b.lastMs)
+      .slice(0, Math.max(over, Math.ceil(this.maxTurns / 10)));
+    const months = new Map<string, Turn[]>();
+    for (const t of oldest) {
+      const month = utcMonthKey(t.lastMs);
+      const turns = months.get(month);
+      if (turns) turns.push(t);
+      else months.set(month, [t]);
+    }
+    const prices = this.billing.prices();
+    for (const [month, turns] of months) {
+      // Priced first, so that a turn is filed at what its day counts it at.
+      const costs = turns.map((t) => this.priceOf(t, prices));
+      if (!file(month, turns)) continue;
+      turns.forEach((t, i) => {
+        this.turns.delete(turnKey(t));
+        addToSplit(this.prunedSplits, t, costs[i]);
+        this.filedMs = Math.max(this.filedMs, t.lastMs);
+      });
+    }
+  }
+
+  /** Start the history at a UTC month, letting go of those before it at the next
+   *  write. Of a turn that has to stay for now, such as the one displayed, the
+   *  cost goes all the same. */
+  keepFrom(month: string): void {
+    this.firstMonth = month;
+  }
+
+  /** The UTC months with turns or daily costs that could be let go of. */
+  months(): Set<string> {
+    const days = [...this.dailyCost.keys(), ...this.unpricedDays];
+    for (const t of this.settledTurns()) days.push(utcDayKey(t.lastMs));
+    return new Set(days.map((day) => day.slice(0, 7)));
   }
 
   /** Drop the request-id sets of prompts that have no rows left. They are keyed
@@ -999,21 +1081,27 @@ export class Aggregator extends EventEmitter {
   /** Serialize current state for publishing to the shared store. Every write
    *  applies the web searches whose records have landed since their requests
    *  were taken in, and counts the auto mode checks recorded since then whose
-   *  requests the retained rows hold, then applies retention and sums the
-   *  ledger, in that order so that the ledger and the turns published with it
-   *  agree on which are pruned (see {@link seedPrunedDays}). */
-  snapshot(): Snapshot {
+   *  requests the retained rows hold, then lets go of what no longer counts and
+   *  sums the ledger, in that order so that the ledger and the turns published
+   *  with it agree on which are pruned (see {@link seedPrunedDays}).
+   *
+   *  Only the leader gives a `file`, which turns past the cap leave for. They
+   *  are in it before the state is published without them, so that a crash in
+   *  between leaves them in both rather than in neither. */
+  snapshot(file: FileTurns = () => false): Snapshot {
     this.readSearches();
     this.applyLateSearches();
     this.readChecks();
     this.prune();
+    this.fileOldest(file);
     this.bankTurnsIntoLedger();
     return {
-      version: 8,
+      version: 9,
       updatedMs: Date.now(),
       displayId: this.displayId,
       // Copied, as in load, so that what each was counted at stays as published.
       turns: [...this.turns.values()].map((t) => ({ ...t })),
+      filedMs: this.filedMs || undefined,
       dailyCost: Object.fromEntries(this.dailyCost),
       unpricedDays: [...this.unpricedDays],
       daySplits: Object.fromEntries(this.daySplits),
@@ -1035,15 +1123,19 @@ export class Aggregator extends EventEmitter {
     const shown = selectLatest(snap.turns, snap.displayId);
     this.displayId = shown ? turnKey(shown) : undefined;
     this.runningBySession.clear();
+    this.filedMs = snap.filedMs ?? 0;
     this.seedPrunedDays(snap);
     this.gatewayWorkspaces = new Map(
       Object.entries(snap.gatewayWorkspaces ?? {})
     );
-    // Seed the directory memory from the retained turns too, so it fills in from
-    // existing history on upgrade and after a handover from a build without it.
-    // Read off a resolved non-Anthropic endpoint rather than off the turn's
-    // basis, which the memory itself can set, and so would make itself immortal.
-    for (const t of snap.turns) {
+    // Seed the directory memory from the retained turns where the snapshot has
+    // none, so it fills in from existing history on upgrade and after a handover
+    // from a build without it. Not where it has one, since turns are retained
+    // for months, and one from before a directory was retired (see contextFor)
+    // would flag it again at every handover. Read off a resolved non-Anthropic
+    // endpoint rather than off the turn's basis, which the memory itself can
+    // set, and so would make itself immortal.
+    for (const t of snap.gatewayWorkspaces ? [] : snap.turns) {
       if (!t.workspace || !t.endpoint) continue;
       if (isFirstPartyEndpoint(t.endpoint)) continue;
       if (t.lastMs > (this.gatewayWorkspaces.get(t.workspace) ?? 0)) {

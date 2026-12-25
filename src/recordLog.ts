@@ -6,9 +6,9 @@
 import * as fs from "fs";
 
 // How far back a reader starts in a file it has not read before. The file only
-// grows, while a line older than the retained history has nothing left to
-// apply to, so a long-lived file is read from its tail. A line is some 350 to
-// 450 bytes, so the tail still reaches back about ten thousand lines.
+// grows, while the aggregator gives up on a line that is some days old, so a
+// long-lived file is read from its tail. A line is some 350 to 450 bytes, so
+// the tail still reaches back about ten thousand lines.
 const MAX_BACKLOG_BYTES = 4 * 1024 * 1024;
 
 /**

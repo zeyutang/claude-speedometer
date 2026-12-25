@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- History is now kept for as long as Claude Code keeps its transcripts, which is 30 days unless its `cleanupPeriodDays` setting says otherwise.
+  Before, interactions went after 7 days and daily costs after 95.
+- History now goes by whole months, and this month and last month always stay.
+- When the period gets shorter, including because the setting was removed, the extension asks before it deletes any history.
+- Interactions beyond the latest 1,000 now move to `~/.claude-speedometer/history/`, in a file for each month.
+- The `claudeSpeedometer.retentionDays` setting is gone, and a value set there no longer counts.
+
 ## 1.9.4
 
 - The Cost section of the stats tab now shows each total by the days of your current timezone, named in the column's header (`Local (PST)`), beside the total by UTC days.

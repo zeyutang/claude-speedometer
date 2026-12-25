@@ -319,6 +319,42 @@ test("a first-party session in a project that billed a gateway keeps Claude Code
   });
 });
 
+test("a project moved back to Anthropic stays so under the next leader", () => {
+  const sessions = ["s-moved-gateway", "s-moved-anthropic", "s-moved-after"];
+  for (const session of sessions) transcript(session, PROJECT);
+  let context: BillingContext = { endpoint: GATEWAY, overrideSeen: true };
+  const source: BillingSource = {
+    context: () => context,
+    prices: emptyPriceTable,
+  };
+  let snap: Snapshot | undefined;
+  withAggregator(source, (agg) => {
+    send(agg, { session: sessions[0], id: "r1" });
+    assert.ok(agg.snapshot().gatewayWorkspaces?.[PROJECT]);
+    context = { endpoint: ANTHROPIC, overrideSeen: true };
+    send(agg, { session: sessions[1], id: "r2" });
+    snap = JSON.parse(JSON.stringify(agg.snapshot())) as Snapshot;
+    assert.equal(snap.gatewayWorkspaces?.[PROJECT], undefined);
+  });
+
+  // Its turn on the gateway is still among those retained, and says nothing of
+  // a session since, for which no route is reported and no setting is left.
+  context = { overrideSeen: false };
+  withAggregator(source, (agg) => {
+    agg.load(snap!);
+    assert.equal(agg.snapshot().gatewayWorkspaces?.[PROJECT], undefined);
+    send(agg, { session: sessions[2], id: "r3" });
+    assert.equal(rowOf(agg.snapshot(), sessions[2]).costBasis, "upstream");
+  });
+
+  // A history from a build that kept no such memory has only its turns to go by.
+  withAggregator(source, (agg) => {
+    const { gatewayWorkspaces: _, ...before } = snap!;
+    agg.load(before);
+    assert.ok(agg.snapshot().gatewayWorkspaces?.[PROJECT]);
+  });
+});
+
 test("a gateway claiming the directory does not take a session sent to Anthropic", () => {
   const claim: BillingContext = {
     endpoint: GATEWAY,
