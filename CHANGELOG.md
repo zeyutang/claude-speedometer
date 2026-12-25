@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.5
 
 - The stats can now count your other machines too.
   Put a copy of another machine's `~/.claude-speedometer/` folder in `~/.claude-speedometer/machines/`, and its usage is in the cost totals and in the Recent interactions table, with each machine's part on hover.
