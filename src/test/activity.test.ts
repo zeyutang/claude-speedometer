@@ -260,10 +260,10 @@ test("a window sees what is filed while it is open", () => {
   assert.equal(drawn(store).workspaces[0].count, 3);
 });
 
-test("other machines' interactions count once, filed or not, within the period", () => {
+test("other machines' interactions count once, filed or not, in the months kept", () => {
   const mine = turn("2026-12-20T20:00:00Z");
   const shared = turn("2026-11-20T20:00:00Z", { costUsd: 2 });
-  write([mine], { filed: [shared], retention: { days: 60 } });
+  write([mine], { filed: [shared], retention: { days: 45 } });
   // Set up from a backup of this one, and gone on by itself.
   write([turn("2026-12-21T20:00:00Z", { costUsd: 4 })], {
     filed: [

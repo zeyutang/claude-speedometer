@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { FiledTurns } from "./history";
 import { sweepDeadPidFiles, writeFileAtomic } from "./pidFiles";
+import { firstMonthKept } from "./retention";
 import {
   OtherMachines,
   addWindows,
@@ -28,7 +29,6 @@ const FILE = path.join(DIR, "state.json");
 const BASENAME = "state.json";
 // The temporary files `writeFileAtomic` renames into place, by writer pid.
 const TEMP_NAME = /^state\.json\.(\d+)\.tmp$/;
-const DAY_MS = 24 * 60 * 60 * 1000;
 // How often to look for changes in the other machines' files. The watcher below
 // reports none inside a subfolder, and looking also finds a folder that appears
 // later, or that is a link to one elsewhere.
@@ -129,8 +129,8 @@ export class SpeedStore extends EventEmitter {
   /** The turns of all machines that ended at `sinceMs` or later, in no order,
    *  with those that have left the state read from their months' files. One that
    *  two files list counts once, as it ended last. Those of another machine go
-   *  once they are older than history is kept for, since its copy here is not
-   *  cleaned up. */
+   *  with the month that they ended in, as this one's do, though its copy here is
+   *  not cleaned up. */
   getTurns(sinceMs: number): ListedTurn[] {
     const rows = new Map<string, ListedTurn>();
     const add = (turns: ListedTurn[], fromMs: number): void => {
@@ -145,13 +145,13 @@ export class SpeedStore extends EventEmitter {
     // crashed between the two writes, stands as the one that can still change.
     add(this.current?.turns ?? [], sinceMs);
     add(this.filed.since(utcMonthKey(sinceMs)), sinceMs);
-    const days = this.current?.retention?.days ?? Infinity;
-    const keptMs = Math.max(sinceMs, Date.now() - days * DAY_MS);
-    const month = utcMonthKey(keptMs);
+    const days = this.current?.retention?.days;
+    const month = days === undefined ? "" : firstMonthKept(days, Date.now());
+    const keptMs = Math.max(sinceMs, Date.parse(month) || 0);
     for (const { name, snap, historyDir } of this.machines.list()) {
       const turns = snap.turns.map((t) => ({ ...t, machine: name }));
       add(turns, keptMs);
-      add(this.filed.since(month, historyDir, name), keptMs);
+      add(this.filed.since(utcMonthKey(keptMs), historyDir, name), keptMs);
     }
     return [...rows.values()];
   }

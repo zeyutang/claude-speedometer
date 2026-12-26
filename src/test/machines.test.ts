@@ -233,20 +233,25 @@ test("usage no longer listed counts once by its quarter hour, or by its day", ()
   assert.equal(totals().utc[2], "\u2265 $3.00");
 });
 
-test("the list has every machine's interactions, those of others within the period", () => {
+test("the list has every machine's interactions, those of others by the months kept", () => {
   const own = new Machine()
     .send("mine, old", "2026-11-02T12:00:00Z", 1)
     .send("mine", "2026-12-22T12:00:00Z", 1);
   const other = new Machine()
-    .send("theirs, old", "2026-11-22T12:00:00Z", 1)
+    .send("theirs, october", "2026-10-31T12:00:00Z", 1)
+    .send("theirs, old", "2026-11-01T12:00:00Z", 1)
     .send("theirs", "2026-12-22T13:00:00Z", 1);
   write({ ...own.file(), retention: { days: 31 } });
   write(other.file(), "old-laptop");
-  const theirs = ["theirs, old on old-laptop", "mine, old"];
-  const recent = ["theirs on old-laptop", "mine"];
-  assert.deepEqual(listed(new SpeedStore()), [...recent, ...theirs]);
-  nowMs += DAY_MS;
-  assert.deepEqual(listed(new SpeedStore()), [...recent, "mine, old"]);
+  // Last month is kept however old it is, on this machine and on others alike.
+  const recent = ["theirs on old-laptop", "mine", "mine, old"];
+  const kept = [...recent, "theirs, old on old-laptop"];
+  assert.deepEqual(listed(new SpeedStore()), kept);
+  nowMs = Date.parse("2027-01-15T12:00:00Z");
+  assert.deepEqual(listed(new SpeedStore()), recent);
+  write({ ...own.file(), retention: { days: 100 } });
+  const all = [...kept, "theirs, october on old-laptop"];
+  assert.deepEqual(listed(new SpeedStore()), all);
   // The latest is this machine's own, though another's came later.
   write({ ...own.file(), displayId: "mine" });
   assert.equal(new SpeedStore().getLatest()?.promptId, "mine");
