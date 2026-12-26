@@ -6,7 +6,7 @@ import { test } from "node:test";
 import * as assert from "node:assert/strict";
 import { drawDisplays } from "../mockups/draw";
 import { overlayPage, tabPage } from "../mockups/pages";
-import { LISTED_COUNT } from "../mockups/sample";
+import { PROJECT_COUNT } from "../mockups/sample";
 
 test("the README's pictures show the sample as the extension draws it", async () => {
   const displays = await drawDisplays();
@@ -15,7 +15,9 @@ test("the README's pictures show the sample as the extension draws it", async ()
   assert.match(tabPage(displays), /<iframe srcdoc="/);
 
   const { html } = displays.tab.webview;
-  assert.equal(html.match(/<tr data-key=/g)?.length, LISTED_COUNT);
+  assert.equal(html.match(/<tr [^>]*data-workspace=/g)?.length, PROJECT_COUNT);
+  assert.match(html, /Interactions in <span>web-app<\/span>/);
+  assert.match(html, /interactions in the past year/);
   assert.match(html, /Local \(PST\)/);
-  assert.doesNotMatch(html, />unpriced</);
+  assert.doesNotMatch(html, />unpriced<|No longer kept|Unknown/);
 });

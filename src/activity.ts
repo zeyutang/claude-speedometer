@@ -1,0 +1,228 @@
+// What the stats tab's two views of the history are drawn from: the past year's
+// interactions by the local day they ended on, for the heat map, and by the
+// workspace they ran in. Every interaction counts, whichever model or provider
+// served it and whichever machine it ran on.
+
+import { ListedTurn, SpeedStore } from "./store";
+import {
+  CostWindow,
+  CostWindows,
+  bankedCost,
+  isListed,
+  isUnpriced,
+  windowBounds,
+} from "./types";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// The weeks of the heat map, this one included. They reach back a year, to the
+// Sunday that starts the week it began in.
+const WEEKS = 53;
+
+// The least that a figure of the ledger and what its interactions add up to
+// differ by for the difference to be shown, which is half a cent.
+const LEAST_GAP_USD = 0.005;
+
+/** One local day of the past year. */
+export interface ActivityDay {
+  startMs: number;
+  /** How many interactions ended on it. */
+  count: number;
+  cost: CostWindow;
+  /** Whether part of its cost is that of interactions no longer kept, which
+   *  `count` therefore leaves out. */
+  incomplete: boolean;
+}
+
+/** A cost over each window that the Cost section totals, by local days, and over
+ *  the whole past year. */
+export type WorkspaceCosts = CostWindows & { year: CostWindow };
+
+/** The past year of one workspace. */
+export interface WorkspaceActivity {
+  /** Its path, or "" for the interactions whose workspace was not found. */
+  path: string;
+  /** All that ran in it, in no order. */
+  turns: ListedTurn[];
+  /** How many of those are interactions to list. */
+  count: number;
+  /** When the latest of them ended. */
+  lastMs: number;
+  costs: WorkspaceCosts;
+}
+
+export interface Activity {
+  /** From a Sunday to today. */
+  days: ActivityDay[];
+  /** In no order. */
+  workspaces: WorkspaceActivity[];
+  /** What the Cost section's totals have beyond the workspaces': the cost of
+   *  interactions no longer kept, so that their workspaces are not known.
+   *  Undefined where it comes to nothing. */
+  unplaced?: WorkspaceCosts;
+}
+
+/**
+ * The past year of all machines. Each interaction costs what it was counted at
+ * in the cost ledger, so that the workspaces add up to `totals`, which are the
+ * ledger's by local days.
+ *
+ * The ledger can have more than its interactions do: through 1.9.4 they were
+ * dropped after 7 days, or past the newest 1,000, and only their days' costs
+ * stayed. What they cost is told apart by UTC day, as the ledger is kept, since
+ * most of its days no longer say how they fall across their hours.
+ */
+export function activityOf(
+  store: SpeedStore,
+  totals: CostWindows,
+  nowMs: number,
+): Activity {
+  const starts = dayStarts(nowMs);
+  const days = starts.map((startMs): ActivityDay => ({
+    startMs,
+    count: 0,
+    cost: nothing(),
+    incomplete: false,
+  }));
+  const workspaces = new Map<string, WorkspaceActivity>();
+  const bounds = windowBounds(nowMs, "local");
+  const counted = new Map<number, number>(); // USD by UTC day, from the epoch
+  for (const t of store.getTurns(starts[0])) {
+    const cost = bankedCost(t);
+    const usd = cost.state === "unpriced" ? 0 : cost.usd;
+    const unpriced = isUnpriced(t, cost);
+    const add = (w: CostWindow): void => {
+      w.usd += usd;
+      if (unpriced) w.lowerBound = true;
+    };
+
+    const day = days[indexOfDay(starts, t.lastMs)];
+    if (isListed(t)) day.count += 1;
+    add(day.cost);
+    const utcDay = Math.floor(t.lastMs / DAY_MS);
+    counted.set(utcDay, (counted.get(utcDay) ?? 0) + usd);
+
+    const path = t.workspace ?? "";
+    let workspace = workspaces.get(path);
+    if (!workspace) {
+      workspace = { path, turns: [], count: 0, lastMs: 0, costs: noCosts() };
+      workspaces.set(path, workspace);
+    }
+    workspace.turns.push(t);
+    if (isListed(t)) workspace.count += 1;
+    workspace.lastMs = Math.max(workspace.lastMs, t.lastMs);
+    for (const key of WINDOWS) {
+      const [fromMs, toMs] = bounds[key];
+      if (t.lastMs >= fromMs && t.lastMs < toMs) add(workspace.costs[key]);
+    }
+    add(workspace.costs.year);
+  }
+
+  let unplacedUsd = 0;
+  for (const [key, usd] of store.getDailyCosts()) {
+    const startMs = Date.parse(key);
+    // A day from before the first one here may have interactions from then too.
+    if (startMs < starts[0]) continue;
+    const gap = usd - (counted.get(startMs / DAY_MS) ?? 0);
+    if (gap < LEAST_GAP_USD) continue;
+    // Counted on the local day with most of it, as in the cost windows.
+    const day = days[indexOfDay(starts, startMs + DAY_MS / 2)];
+    day.cost.usd += gap;
+    day.incomplete = true;
+    unplacedUsd += gap;
+  }
+  return {
+    days,
+    workspaces: [...workspaces.values()],
+    unplaced: unplacedOf(totals, [...workspaces.values()], unplacedUsd),
+  };
+}
+
+const WINDOWS = ["today", "week", "month", "lastMonth"] as const;
+
+const nothing = (): CostWindow => ({
+  usd: 0,
+  lowerBound: false,
+  approximate: false,
+});
+
+const noCosts = (): WorkspaceCosts => ({
+  today: nothing(),
+  week: nothing(),
+  month: nothing(),
+  lastMonth: nothing(),
+  year: nothing(),
+});
+
+/** See {@link Activity.unplaced}. Each window's part is what its total has
+ *  beyond the workspaces', a mark that none of them carries included. */
+function unplacedOf(
+  totals: CostWindows,
+  workspaces: readonly WorkspaceActivity[],
+  yearUsd: number,
+): WorkspaceCosts | undefined {
+  const costs = noCosts();
+  costs.year.usd = yearUsd;
+  for (const key of WINDOWS) {
+    const { usd, lowerBound, approximate } = totals[key];
+    const placed = workspaces.map((w) => w.costs[key]);
+    const gap = placed.reduce((rest, w) => rest - w.usd, usd);
+    costs[key] = {
+      usd: gap < LEAST_GAP_USD ? 0 : gap,
+      lowerBound: lowerBound && !placed.some((w) => w.lowerBound),
+      approximate: approximate && gap >= LEAST_GAP_USD,
+    };
+  }
+  const some = Object.values(costs).some((w) => w.usd > 0 || w.lowerBound);
+  return some ? costs : undefined;
+}
+
+/** When each local day of the past year starts, up to today. */
+function dayStarts(nowMs: number): number[] {
+  const now = new Date(nowMs);
+  const before = 7 * (WEEKS - 1) + now.getDay();
+  return Array.from({ length: before + 1 }, (_, i) =>
+    new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - before + i,
+    ).getTime(),
+  );
+}
+
+/** Which of the days an instant at or after the first is on. A day can be an
+ *  hour or so off from 24 of them, where the clocks change. One past the last
+ *  is on the last, as in the cost windows, which are open to the future. */
+function indexOfDay(starts: readonly number[], ms: number): number {
+  let i = Math.min(Math.floor((ms - starts[0]) / DAY_MS), starts.length - 1);
+  while (i + 1 < starts.length && starts[i + 1] <= ms) i++;
+  while (starts[i] > ms) i--;
+  return i;
+}
+
+/** A name for each workspace: its innermost folder ("~/src/web-app" ->
+ *  "web-app"), which is what identifies a project at a glance, after as many of
+ *  the folders around it as tell it from another of the same name. Splits on
+ *  both separators, so that a Windows path resolves too. A path with no folder
+ *  in it (e.g. "/") is its own name. */
+export function workspaceNames(paths: readonly string[]): Map<string, string> {
+  const ending = (path: string, folders: number): string =>
+    path.split(/[/\\]/).filter(Boolean).slice(-folders).join("/") || path;
+  const names = new Map<string, string>();
+  let unnamed = [...paths];
+  for (let folders = 1; unnamed.length > 0; folders++) {
+    const count = new Map<string, number>();
+    for (const path of unnamed) {
+      const name = ending(path, folders);
+      count.set(name, (count.get(name) ?? 0) + 1);
+    }
+    unnamed = unnamed.filter((path) => {
+      const name = ending(path, folders);
+      // Nothing is left to tell a path by that has no folder further out.
+      const told = count.get(name) === 1 || ending(path, folders + 1) === name;
+      if (told) names.set(path, name);
+      return !told;
+    });
+  }
+  return names;
+}

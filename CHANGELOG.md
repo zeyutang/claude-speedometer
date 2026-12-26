@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The stats tab now has an Activity heat map, which shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
+  Hovering a day shows its count and cost.
+- The stats tab now goes by workspace, with a table of what each one cost today, this week, this month, last month, and over the past year.
+  Below it are the interactions of the workspace open in the window, or of another that you click.
+  They replace the Recent interactions table, which mixed all workspaces.
+- A workspace's interactions go back up to a year, where the Recent table stopped at the latest 200 of all workspaces.
+- Where interactions from before 1.9.5 are gone and only their cost is known, the heat map and the table of workspaces say so.
+
 ## 1.9.5
 
 - The stats can now count your other machines too.

@@ -21,6 +21,10 @@ const THEME: Record<string, string> = {
   "--vscode-panel-border": "#2a2b2c",
   "--vscode-textLink-foreground": "#48a0c7",
   "--vscode-textCodeBlock-background": "#242526",
+  "--vscode-charts-green": "#86cf86",
+  "--vscode-focusBorder": "rgba(57, 148, 188, 0.7)",
+  "--vscode-list-hoverBackground": "rgba(255, 255, 255, 0.08)",
+  "--vscode-list-inactiveSelectionBackground": "#2c2d2e",
   "--vscode-editor-background": "#121314",
   "--vscode-editor-foreground": "#bbbebf",
   "--vscode-editorHoverWidget-background": "#202122",
@@ -37,6 +41,9 @@ const THEME: Record<string, string> = {
   "--vscode-statusBarItem-hoverForeground": "#ffffff",
   "--vscode-statusBarItem-warningBackground": "#7a6400",
   "--vscode-statusBarItem-warningForeground": "#ffffff",
+  // Used only in a high contrast theme, which alone has them.
+  "--vscode-contrastBorder": "transparent",
+  "--vscode-contrastActiveBorder": "transparent",
 };
 
 const THEME_CSS = `:root { ${Object.entries(THEME)
@@ -195,14 +202,18 @@ export function tabPage({ tab, activeSpeedometer }: Displays): string {
       <iframe srcdoc="${escapeHtml(document)}"></iframe>
     </div>
     ${statusBar(activeSpeedometer)}`,
-    // Tall enough that neither the tab nor its table has anything to scroll to.
+    // Tall enough that nothing but the list of interactions has anything to
+    // scroll to, which shows the first dozen.
     `const view = document.querySelector("iframe").contentDocument;
+    const list = view.querySelector(".list-scroll");
     let height = 300;
     shot.style.height = height + "px";
     for (const box of view.querySelectorAll("*")) {
       const scrolls = box === view.documentElement || /auto|scroll/.test(getComputedStyle(box).overflowY);
-      if (scrolls) height += box.scrollHeight - box.clientHeight;
+      if (scrolls && box !== list) height += box.scrollHeight - box.clientHeight;
     }
+    const [head, row] = ["thead", "tbody tr"].map((part) => list.querySelector(part).getBoundingClientRect().height);
+    height += head + 12 * row - list.clientHeight;
     shot.style.height = height + "px";`,
   );
 }

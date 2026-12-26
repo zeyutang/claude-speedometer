@@ -8,18 +8,22 @@
 // in between leaves them in both, so the next leader files them again, perhaps
 // with requests that came in since. A reader of a month therefore counts a turn
 // once (see `readMonth`).
+//
+// Any window can read here, and the copies of other machines' folders have the
+// same files (see `./machines`).
 
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { Turn, turnKey } from "./types";
+import { stampOf } from "./machines";
+import { Turn, rowKey } from "./types";
 
 const HISTORY_DIR = path.join(os.homedir(), ".claude-speedometer", "history");
 const MONTH_NAME = /^(\d{4}-(?:0[1-9]|1[0-2]))\.jsonl$/;
 const NEWLINE = 0x0a;
 
-function fileOf(month: string): string {
-  return path.join(HISTORY_DIR, `${month}.jsonl`);
+function fileOf(month: string, dir = HISTORY_DIR): string {
+  return path.join(dir, `${month}.jsonl`);
 }
 
 /** Append turns to the file of the month they ended in. Returns false where not
@@ -55,10 +59,10 @@ function endsMidLine(fd: number): boolean {
 }
 
 /** The months that have a file, or undefined where that cannot be told. */
-export function filedMonths(): string[] | undefined {
+export function filedMonths(dir = HISTORY_DIR): string[] | undefined {
   try {
     return fs
-      .readdirSync(HISTORY_DIR)
+      .readdirSync(dir)
       .flatMap((name) => MONTH_NAME.exec(name)?.[1] ?? []);
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ENOENT" ? [] : undefined;
@@ -89,9 +93,50 @@ export function readMonth(file: string): Turn[] {
     } catch {
       continue;
     }
-    const key = JSON.stringify([turnKey(t), t.startMs]);
+    const key = rowKey(t);
     const filed = turns.get(key);
     if (!filed || t.lastMs >= filed.lastMs) turns.set(key, t);
   }
   return [...turns.values()];
+}
+
+/** A turn read from its month's file, with the machine it ran on where that is
+ *  another one. Its cost is settled, being what the day it ended on counts it at
+ *  whatever a rate has changed to since. */
+export type FiledTurn = Turn & { filed: true; machine?: string };
+
+/** Reads months' files, and again whatever changes in them. */
+export class FiledTurns {
+  // By path, what a file looked like when last read, and its turns.
+  private files = new Map<string, { stamp: string; turns: FiledTurn[] }>();
+
+  /** The turns filed for `month` and later ones, in this machine's history or in
+   *  the copy of another's in `dir`. */
+  since(month: string, dir?: string, machine?: string): FiledTurn[] {
+    return (filedMonths(dir) ?? [])
+      .filter((filed) => filed >= month)
+      .flatMap((filed) => this.read(fileOf(filed, dir), machine));
+  }
+
+  /** A file that cannot be read, as while a copy of it is being replaced, has
+   *  the turns it was last read with. */
+  private read(file: string, machine?: string): FiledTurn[] {
+    const known = this.files.get(file);
+    try {
+      const stamp = stampOf(file);
+      if (stamp === known?.stamp) return known.turns;
+      const turns = readMonth(file).map((t) => settled(t, machine));
+      this.files.set(file, { stamp, turns });
+      return turns;
+    } catch {
+      return known?.turns ?? [];
+    }
+  }
+}
+
+/** A filed turn without the counts of each request, which take most of its size
+ *  and only price or correct a turn that can still change. */
+function settled(t: Turn, machine?: string): FiledTurn {
+  const { requestTokens: _, searchRequests: __, ...rest } = t;
+  return { ...rest, filed: true, machine };
 }

@@ -32,6 +32,9 @@ export interface Machine {
   /** The name of its folder. */
   name: string;
   snap: Snapshot;
+  /** Where its copy has the turns that its state no longer lists (see
+   *  `./history`). */
+  historyDir: string;
 }
 
 /** The snapshot in a state file, this machine's or another's, or undefined where
@@ -57,7 +60,10 @@ export class OtherMachines {
 
   list(): Machine[] {
     return [...this.files]
-      .flatMap(([name, { snap }]) => (snap ? [{ name, snap }] : []))
+      .flatMap(([name, { snap }]) => {
+        const historyDir = path.join(MACHINES_DIR, name, "history");
+        return snap ? [{ name, snap, historyDir }] : [];
+      })
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -101,7 +107,7 @@ export class OtherMachines {
 
 /** What changes with a file's content, taken before the file is read, so that a
  *  change in between shows at the next look. */
-function stampOf(file: string): string {
+export function stampOf(file: string): string {
   const { ino, size, mtimeMs, ctimeMs } = fs.statSync(file);
   return [ino, size, mtimeMs, ctimeMs].join(" ");
 }

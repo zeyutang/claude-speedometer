@@ -2,6 +2,7 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { FiledTurns } from "./history";
 import { sweepDeadPidFiles, writeFileAtomic } from "./pidFiles";
 import {
   OtherMachines,
@@ -10,13 +11,14 @@ import {
   withoutRepeats,
 } from "./machines";
 import {
+  CostLedger,
   CostWindows,
   Snapshot,
   Turn,
   costWindows,
+  rowKey,
   selectLatest,
-  selectRecent,
-  turnKey,
+  utcMonthKey,
 } from "./types";
 
 // A stable, user-visible location shared by every VS Code window. (os.tmpdir()
@@ -32,8 +34,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // later, or that is a link to one elsewhere.
 const MACHINES_POLL_MS = 2000;
 
-/** A turn as listed, with the machine it ran on where that is another one. */
-export type ListedTurn = Turn & { machine?: string };
+/** A turn as listed, with the machine it ran on where that is another one, and
+ *  whether it was read from its month's file (see `./history`). */
+export type ListedTurn = Turn & { machine?: string; filed?: boolean };
 
 /** What one machine adds to each cost window. */
 export interface MachineCosts {
@@ -48,9 +51,9 @@ export interface MachineCosts {
  * and watches it, so all windows render the same speedometer.
  *
  * Beside it, every window reads the files of the other machines (see
- * `./machines`), which only {@link getCosts}, {@link getCostWindows} and
- * {@link getRecent} count in. {@link getSnapshot} and {@link getLatest} stay
- * this machine's own.
+ * `./machines`), which only {@link getCosts}, {@link getCostWindows},
+ * {@link getDailyCosts} and {@link getTurns} count in. {@link getSnapshot} and
+ * {@link getLatest} stay this machine's own.
  */
 export class SpeedStore extends EventEmitter {
   private current: Snapshot | undefined;
@@ -58,6 +61,7 @@ export class SpeedStore extends EventEmitter {
   private debounce: NodeJS.Timeout | undefined;
   private readonly machines = new OtherMachines();
   private machinesTimer: NodeJS.Timeout | undefined;
+  private readonly filed = new FiledTurns();
 
   constructor() {
     super();
@@ -122,23 +126,34 @@ export class SpeedStore extends EventEmitter {
     return selectLatest(this.current?.turns ?? [], this.current?.displayId);
   }
 
-  /** The latest turns of all machines, newest first. One that two files list
-   *  counts once, as it ended last. Those of another machine go once they are
-   *  older than history is kept for, since its copy here is not cleaned up. */
-  getRecent(limit: number): ListedTurn[] {
+  /** The turns of all machines that ended at `sinceMs` or later, in no order,
+   *  with those that have left the state read from their months' files. One that
+   *  two files list counts once, as it ended last. Those of another machine go
+   *  once they are older than history is kept for, since its copy here is not
+   *  cleaned up. */
+  getTurns(sinceMs: number): ListedTurn[] {
     const rows = new Map<string, ListedTurn>();
-    for (const t of this.current?.turns ?? []) rows.set(turnKey(t), t);
-    const days = this.current?.retention?.days ?? Infinity;
-    const since = Date.now() - days * DAY_MS;
-    for (const { name, snap } of this.machines.list()) {
-      for (const t of snap.turns) {
-        const key = turnKey(t);
+    const add = (turns: ListedTurn[], fromMs: number): void => {
+      for (const t of turns) {
+        if (!(t.lastMs >= fromMs)) continue;
+        const key = rowKey(t);
         const known = rows.get(key);
-        if (t.lastMs < since || (known && known.lastMs >= t.lastMs)) continue;
-        rows.set(key, { ...t, machine: name });
+        if (!known || known.lastMs < t.lastMs) rows.set(key, t);
       }
+    };
+    // The state first, so that a turn also in its month's file, as when a leader
+    // crashed between the two writes, stands as the one that can still change.
+    add(this.current?.turns ?? [], sinceMs);
+    add(this.filed.since(utcMonthKey(sinceMs)), sinceMs);
+    const days = this.current?.retention?.days ?? Infinity;
+    const keptMs = Math.max(sinceMs, Date.now() - days * DAY_MS);
+    const month = utcMonthKey(keptMs);
+    for (const { name, snap, historyDir } of this.machines.list()) {
+      const turns = snap.turns.map((t) => ({ ...t, machine: name }));
+      add(turns, keptMs);
+      add(this.filed.since(month, historyDir, name), keptMs);
     }
-    return selectRecent([...rows.values()], limit);
+    return [...rows.values()];
   }
 
   /** The other machines that are counted in, and how far each one's file goes. */
@@ -150,15 +165,33 @@ export class SpeedStore extends EventEmitter {
 
   /** What each machine adds to the cost windows, this one first. */
   getCosts(nowMs: number, zone: "utc" | "local"): MachineCosts[] {
-    const others = this.machines.list();
-    if (others.length === 0) {
-      return [{ windows: costWindows(this.current, nowMs, zone) }];
+    return this.ledgers().map(({ machine, ledger }) => ({
+      machine,
+      windows: costWindows(ledger, nowMs, zone),
+    }));
+  }
+
+  /** Cost of all machines by UTC day, keyed as `Snapshot.dailyCost` is. */
+  getDailyCosts(): Map<string, number> {
+    const daily = new Map<string, number>();
+    for (const { ledger } of this.ledgers()) {
+      for (const [day, usd] of Object.entries(ledger?.dailyCost ?? {})) {
+        daily.set(day, (daily.get(day) ?? 0) + usd);
+      }
     }
+    return daily;
+  }
+
+  /** Each machine's cost ledger, this one's first, each less what another of
+   *  them holds too. */
+  private ledgers(): { machine?: string; ledger?: CostLedger }[] {
+    const others = this.machines.list();
+    if (others.length === 0) return [{ ledger: this.current }];
     const own = this.current ?? { version: 0, updatedMs: 0, turns: [] };
     const ledgers = withoutRepeats([own, ...others.map(({ snap }) => snap)]);
     return ledgers.map((ledger, i) => ({
       machine: others[i - 1]?.name,
-      windows: costWindows(ledger, nowMs, zone),
+      ledger,
     }));
   }
 

@@ -1,0 +1,391 @@
+// The stats tab's two views of the history: the heat map's shades and what it
+// says of a day, whose interactions the list has, what the page can ask for, and
+// what an interaction read from its month's file shows.
+
+import { after, afterEach, beforeEach, test } from "node:test";
+import * as assert from "node:assert/strict";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { DrawnTab, installVscodeStub } from "../mockups/vscodeStub";
+import { parseProviders } from "../pricing";
+import { Snapshot, Turn, utcDayKey, utcMonthKey } from "../types";
+
+// The shared state and the history are under a home directory fixed when these
+// modules load, so they load only once it is a scratch one.
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "speedometer-tab-"));
+process.env.HOME = HOME;
+after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+const drawn = installVscodeStub();
+const vscode = require("vscode") as {
+  workspace: { workspaceFolders: unknown };
+};
+const { heatMap } = require("../heatMap") as typeof import("../heatMap");
+const { StatsPanel } = require("../panel") as typeof import("../panel");
+const { SpeedStore } = require("../store") as typeof import("../store");
+type SpeedStore = InstanceType<typeof SpeedStore>;
+
+const DIR = path.join(HOME, ".claude-speedometer");
+const DAY_MS = 24 * 60 * 60 * 1000;
+// A Tuesday afternoon in UTC, which the tests run in.
+const NOW = Date.parse("2026-12-22T15:00:00Z");
+const PROVIDER = "https://llm.example/anthropic";
+
+const realNow = Date.now;
+const tz = process.env.TZ;
+let nowMs = NOW;
+const open: { dispose(): void }[] = [];
+beforeEach(() => {
+  nowMs = NOW;
+  Date.now = () => nowMs;
+  process.env.TZ = "UTC";
+  fs.mkdirSync(path.join(DIR, "history"), { recursive: true });
+});
+afterEach(() => {
+  for (const part of open.splice(0)) part.dispose();
+  Date.now = realNow;
+  if (tz === undefined) delete process.env.TZ;
+  else process.env.TZ = tz;
+  fs.rmSync(DIR, { recursive: true, force: true });
+  setFolders();
+});
+
+/** Have the window open these folders. */
+function setFolders(...folders: string[]): void {
+  vscode.workspace.workspaceFolders = folders.map((fsPath) => ({
+    uri: { scheme: "file", fsPath },
+  }));
+}
+
+/** An interaction in `workspace`, ending `minutes` ago, that cost $1. */
+function turn(
+  id: string,
+  workspace: string | undefined,
+  minutes: number,
+  more: Partial<Turn> = {},
+): Turn {
+  const ms = nowMs - minutes * 60_000;
+  return {
+    promptId: id,
+    startMs: ms,
+    lastMs: ms,
+    requests: 1,
+    inputTokens: 1_000_000,
+    outputTokens: 1_000,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    totalDurationMs: 10_000,
+    costUsd: 1,
+    costBasis: "upstream",
+    model: "claude-opus-5-6",
+    workspace,
+    ...more,
+  };
+}
+
+function snapshot(turns: Turn[], more: Partial<Snapshot> = {}): Snapshot {
+  const dailyCost: Record<string, number> = {};
+  for (const t of turns) {
+    const day = utcDayKey(t.lastMs);
+    dailyCost[day] = (dailyCost[day] ?? 0) + (t.lastPricedUsd ?? t.costUsd);
+  }
+  const displayId = turns[0]?.promptId;
+  return { version: 9, updatedMs: nowMs, displayId, turns, dailyCost, ...more };
+}
+
+/** A rate of $1 per million tokens of any kind, or another, for "rated". */
+const rateOf = (usd: number) => ({
+  p: {
+    endpoint: PROVIDER,
+    models: {
+      rated: { input: usd, output: usd, cacheRead: usd, cacheWrite: usd },
+    },
+  },
+});
+
+/** Open the tab on a history, with a rate of `usd` in force. */
+function openTab(turns: Turn[], more?: Partial<Snapshot>, usd = 1) {
+  const store = new SpeedStore();
+  store.write(snapshot(turns, more));
+  const prices = parseProviders(rateOf(usd));
+  const billing = { prices: () => prices } as never;
+  const panel = new StatsPanel(store, billing, {} as never, () => {});
+  open.push(panel);
+  panel.toggle();
+  return { store, tab: drawn.tabs[drawn.tabs.length - 1] };
+}
+
+/** The body the page shows. */
+const body = (tab: DrawnTab): string =>
+  tab.posted.length > 0
+    ? tab.posted[tab.posted.length - 1].html
+    : tab.webview.html.slice(tab.webview.html.indexOf("<body>"));
+/** The workspaces in the table, with the listed one marked. */
+const workspaces = (tab: DrawnTab): string[] =>
+  [...body(tab).matchAll(/<tr [^>]*data-workspace="([^"]*)"([^>]*)>/g)].map(
+    ([, name, rest]) => (rest.includes("listed") ? `* ${name}` : name),
+  );
+/** The interactions in the list, by prompt. */
+const listed = (tab: DrawnTab): string[] =>
+  [...body(tab).matchAll(/<tr data-key="([^"%]*)%00/g)].map(([, id]) => id);
+
+test("the list has the workspace open in the window, until another is picked", () => {
+  setFolders("/src/app");
+  const turns = [
+    turn("a1", "/src/app", 60),
+    turn("a2", "/src/app/docs", 50),
+    turn("b1", "/src/apple", 5),
+    turn("c1", undefined, 1),
+  ];
+  const { store, tab } = openTab(turns);
+  // The window's own first, those inside its folder among them, and the unknown
+  // last, however late it was active.
+  assert.deepEqual(workspaces(tab), [
+    "* /src/app/docs",
+    "/src/app",
+    "/src/apple",
+    "",
+  ]);
+  assert.equal(body(tab).match(/>this window</g)?.length, 2);
+  assert.deepEqual(listed(tab), ["a2"]);
+
+  tab.send({ type: "workspace", path: "/src/apple" });
+  assert.deepEqual(listed(tab), ["b1"]);
+  assert.match(body(tab), /Interactions in <span>apple<\/span>/);
+  // It stays with that one as others go on.
+  nowMs += 60_000;
+  store.write(snapshot([turn("a3", "/src/app", 0), ...turns]));
+  assert.deepEqual(workspaces(tab), [
+    "/src/app",
+    "/src/app/docs",
+    "* /src/apple",
+    "",
+  ]);
+  tab.send({ type: "workspace", path: "" });
+  assert.deepEqual(listed(tab), ["c1"]);
+
+  // Nothing the page could send that it does not changes that.
+  for (const path of [undefined, 1, null, {}]) {
+    tab.send({ type: "workspace", path });
+  }
+  tab.send(undefined);
+  tab.send({ type: "other" });
+  assert.deepEqual(listed(tab), ["c1"]);
+  // One that has gone gives way to the window's own.
+  store.write(snapshot(turns.slice(0, 3)));
+  assert.deepEqual(listed(tab), ["a2"]);
+});
+
+test("the list stays where it is in a window with none of the workspaces open", () => {
+  const turns = [turn("a", "/src/a", 10), turn("b", "/src/b", 20)];
+  const { store, tab } = openTab(turns);
+  assert.deepEqual(workspaces(tab), ["* /src/a", "/src/b"]);
+  nowMs += 60_000;
+  store.write(snapshot([turn("b2", "/src/b", 0), ...turns]));
+  assert.deepEqual(workspaces(tab), ["/src/b", "* /src/a"]);
+  // Until the window's own has its first interaction.
+  setFolders("/src/c");
+  store.write(snapshot([turn("c", "/src/c", 0), ...turns]));
+  assert.deepEqual(workspaces(tab), ["* /src/c", "/src/a", "/src/b"]);
+});
+
+test("only a path inside the window's folder is the window's own", () => {
+  // Where no path, or one of another kind of machine's, would lead.
+  setFolders(process.cwd());
+  const { tab } = openTab([
+    turn("a", undefined, 1),
+    turn("b", "/src/b", 2),
+    turn("c", "D:\\work\\game", 3),
+  ]);
+  assert.deepEqual(workspaces(tab), ["* /src/b", "D:\\work\\game", ""]);
+  assert.match(body(tab), />Unknown<\/button>/);
+  assert.doesNotMatch(body(tab), /this window/);
+});
+
+test("a folder opened through a link is the window's own by where it leads", () => {
+  const real = fs.realpathSync(HOME);
+  const [folder, link] = [path.join(real, "app"), path.join(real, "link")];
+  fs.mkdirSync(folder);
+  fs.symlinkSync(folder, link);
+  setFolders(link);
+  const { tab } = openTab([turn("a", "/src/a", 1), turn("b", folder, 2)]);
+  assert.deepEqual(listed(tab), ["b"]);
+});
+
+test("a workspace says where its folder is, from the home directory if inside it", () => {
+  // Run from inside the home directory, which a path left empty would lead to.
+  const [cwd, home] = [process.cwd(), fs.realpathSync(HOME)];
+  process.env.HOME = home;
+  process.chdir(DIR);
+  try {
+    const paths = [
+      path.join(home, "src", "app"),
+      path.join(home, "tool"),
+      `${home}-elsewhere/site`,
+      "/top",
+      "D:\\work\\game",
+      undefined,
+    ];
+    const { tab } = openTab(paths.map((p, i) => turn(`t${i}`, p, i)));
+    const shown = [
+      ...body(tab).matchAll(/<button[^>]*>([^<]*)<\/button>.*?<span>([^<]*)</g),
+    ].map(([, name, where]) => [name, where]);
+    assert.deepEqual(shown, [
+      ["app", "~/src"],
+      ["tool", "~"],
+      ["site", `${home}-elsewhere`],
+      ["top", ""],
+      ["game", "D:\\work"],
+      ["Unknown", ""],
+    ]);
+  } finally {
+    process.chdir(cwd);
+    process.env.HOME = HOME;
+  }
+});
+
+test("older interactions are listed when asked for", () => {
+  const turns = Array.from({ length: 450 }, (_, i) =>
+    turn(`t${i}`, i < 430 ? "/src/a" : "/src/b", i),
+  );
+  const { tab } = openTab(turns);
+  const count = (): [number, string | undefined] => [
+    listed(tab).length,
+    /Show older interactions \((\d+) more\)/.exec(body(tab))?.[1],
+  ];
+  assert.deepEqual(count(), [200, "230"]);
+  tab.send({ type: "older" });
+  assert.deepEqual(count(), [400, "30"]);
+  // Picking the one listed changes nothing, and another starts over.
+  tab.send({ type: "workspace", path: "/src/a" });
+  assert.deepEqual(count(), [400, "30"]);
+  tab.send({ type: "older" });
+  assert.deepEqual(count(), [430, undefined]);
+  tab.send({ type: "workspace", path: "/src/b" });
+  assert.deepEqual(count(), [20, undefined]);
+  tab.send({ type: "workspace", path: "/src/a" });
+  assert.deepEqual(count(), [200, "230"]);
+});
+
+test("a redraw with nothing new sends the page nothing", () => {
+  const { store, tab } = openTab([turn("a", "/src/a", 200)]);
+  store.emit("update");
+  tab.send({ type: "workspace", path: "/src/a" });
+  assert.equal(tab.posted.length, 0);
+  // Unless it has just loaded.
+  tab.send({ type: "ready" });
+  assert.equal(tab.posted.length, 1);
+});
+
+test("an interaction from its month's file keeps the cost it was filed at", () => {
+  const local: Partial<Turn> = {
+    endpoint: PROVIDER,
+    costBasis: "local",
+    costUsd: 0,
+  };
+  const rate = { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 };
+  const rated = { ...local, model: "rated", lastRate: rate, lastPricedUsd: 5 };
+  const kept = turn("kept", "/src/a", 1, rated);
+  const filed = [
+    turn("filed", "/src/a", 2, { ...rated, requestTokens: [[1, 1, 1, 1]] }),
+    turn("unrated", "/src/a", 3, { ...local, model: "rated" }),
+  ];
+  const month = `${utcMonthKey(nowMs)}.jsonl`;
+  const lines = filed.map((t) => `${JSON.stringify(t)}\n`).join("");
+  fs.writeFileSync(path.join(DIR, "history", month), lines);
+  const { tab } = openTab([kept], { dailyCost: { "2026-12-22": 10 } }, 3);
+
+  const rows = body(tab).split("<tr data-key=").slice(-3);
+  const costs = rows.map((row) => /([^>]*)<\/td>\s*<\/tr>/.exec(row)?.[1]);
+  assert.deepEqual(costs, ["$3.00", "$5.00", "unpriced"]);
+  assert.match(rows[0], /Recomputed from the rate/);
+  assert.match(rows[1], /Priced at the rate that last applied to rated at/);
+  assert.match(rows[1], /too old for a rate set now to change its cost/);
+  assert.match(rows[2], /No rate was configured for rated at llm\.example/);
+  // Which is what the totals have it at.
+  assert.match(body(tab), /\u2265 \$10\.00<\/td>\s*<\/tr>/);
+  assert.doesNotMatch(body(tab), /No longer kept/);
+});
+
+test("a workspace's name is only text, whatever is in it", () => {
+  const nasty = `/src/<img src=x onerror="alert(1)">&'`;
+  const { tab } = openTab([turn("a", nasty, 1), turn("b", "/src/b", 2)]);
+  assert.doesNotMatch(body(tab), /<img/);
+  assert.match(
+    body(tab),
+    /Interactions in <span>&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;&amp;'<\/span>/,
+  );
+  tab.send({ type: "workspace", path: nasty });
+  assert.deepEqual(listed(tab), ["a"]);
+});
+
+/** A heat map of days with these counts, the last of them on a Tuesday. */
+function mapOf(counts: number[], more: { incomplete?: boolean } = {}): string {
+  const first = Date.UTC(2025, 11, 21);
+  const length = (Date.UTC(2026, 11, 22) - first) / DAY_MS + 1;
+  const days = Array.from({ length }, (_, i) => {
+    const count = counts[i - (length - counts.length)] ?? 0;
+    const cost = { usd: count / 4, lowerBound: false, approximate: false };
+    const incomplete = count > 0 && (more.incomplete ?? false);
+    return { startMs: first + i * DAY_MS, count, cost, incomplete };
+  });
+  return heatMap(days);
+}
+/** The shade of each day that has a count, in order. */
+function shades(counts: number[]): string {
+  const cells = [
+    ...mapOf(counts).matchAll(
+      /<td class="(\w+)" data-tip="[^"]* on \w+, (\w+ \d+, \d+)/g,
+    ),
+  ].map(([, shade, date]) => ({ shade, at: Date.parse(date) }));
+  assert.equal(cells.length, 367);
+  return cells
+    .sort((a, b) => a.at - b.at)
+    .slice(-counts.length)
+    .map(({ shade }) => shade)
+    .join(" ");
+}
+
+test("a quarter of the busy days takes each shade, the busiest the strongest", () => {
+  assert.equal(
+    shades([1, 2, 3, 4, 0, 5, 6, 7, 80]),
+    "s1 s1 s2 s2 s0 s3 s3 s4 s4",
+  );
+  assert.equal(shades([0, 3, 0]), "s0 s4 s0");
+  assert.equal(shades([5, 5, 5, 5, 5]), "s4 s4 s4 s4 s4");
+  assert.equal(shades([1, 9]), "s2 s4");
+  assert.equal(shades([0]), "s0");
+});
+
+test("the heat map says what each day had, what the shades mean, and since when", () => {
+  const map = mapOf([1, 0, 1_234]);
+  assert.match(map, /"1 interaction on Sun, Dec 20, 2026\n\$0\.25"/);
+  assert.match(map, /"No interactions on Mon, Dec 21, 2026"/);
+  assert.match(map, /"1,234 interactions on Tue, Dec 22, 2026\n\$308\.50"/);
+  assert.match(map, /1,235 interactions since Dec 20, 2026</);
+  assert.match(map, /class="s2" data-tip="1 to 1,233 interactions"/);
+  assert.match(map, /class="s4" data-tip="1,234 or more interactions"/);
+  assert.match(map, /<i class="s1"><\/i>/);
+  assert.doesNotMatch(map, /No longer kept/);
+
+  assert.match(mapOf([]), />No interactions in the past year</);
+  const year = mapOf(Array<number>(367).fill(2));
+  assert.match(year, />734 interactions in the past year</);
+  assert.match(
+    mapOf([3], { incomplete: true }),
+    /"3 interactions on Tue, Dec 22, 2026\n\$0\.75\nSome of its interactions are no longer kept\."/,
+  );
+});
+
+test("days and costs whose interactions are no longer kept say so", () => {
+  const dailyCost = { "2026-12-22": 1, "2026-11-30": 16 };
+  const { tab } = openTab([turn("a", "/src/a", 1)], { dailyCost });
+  assert.match(
+    body(tab),
+    /<td class="gone" data-tip="Mon, Nov 30, 2026\n\$16\.00\nIts interactions are no longer kept\."/,
+  );
+  assert.match(body(tab), /<i class="gone"><\/i> No longer kept/);
+  const row = /<tr data-key="unplaced"[^]*?<\/tr>/.exec(body(tab))?.[0] ?? "";
+  const costs = [...row.matchAll(/>(\$[^<]*)</g)].map(([, usd]) => usd);
+  assert.deepEqual(costs, ["$0.00", "$0.00", "$0.00", "$16.00", "$16.00"]);
+});

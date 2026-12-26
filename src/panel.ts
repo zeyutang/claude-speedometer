@@ -1,8 +1,18 @@
 import { randomBytes } from "crypto";
+import * as fs from "fs";
+import * as os from "os";
 import * as vscode from "vscode";
+import {
+  WorkspaceActivity,
+  WorkspaceCosts,
+  activityOf,
+  workspaceNames,
+} from "./activity";
 import { BillingService } from "./billing";
+import { HEAT_MAP_CSS, HEAT_MAP_WIDTH, heatMap } from "./heatMap";
+import { escapeHtml, tip } from "./html";
 import { addWindows } from "./machines";
-import { MachineCosts, SpeedStore } from "./store";
+import { ListedTurn, MachineCosts, SpeedStore } from "./store";
 import {
   fmtCostWindow,
   fmtEndpoint,
@@ -20,7 +30,16 @@ import {
   isFastModeOn,
   refreshLocalZone,
 } from "./format";
-import { CostWindows, TurnView, turnKey, viewOf } from "./types";
+import { PriceTable } from "./pricing";
+import {
+  CostWindow,
+  CostWindows,
+  TurnView,
+  rowKey,
+  selectRecent,
+  viewOf,
+} from "./types";
+import { isWithinDir } from "./workspace";
 
 /**
  * The stats tab opened by clicking the speedometer. Opens in the active editor
@@ -31,16 +50,17 @@ import { CostWindows, TurnView, turnKey, viewOf } from "./types";
 // "(x ago)" hint advances. A redraw that changes nothing sends nothing.
 const REFRESH_MS = 10_000;
 
-// Rows the Recent table holds. It scrolls within whatever height the window
-// leaves it, so this only has to fill the tallest window plausibly in use
-// (some 60 rows in one 2,000px tall) with room to scroll back, while keeping
-// each redraw, which carries every row, small.
-const RECENT_ROWS = 200;
+// Interactions the list shows at first, and how many more it shows each time it
+// is asked for older ones. It scrolls within whatever height the window leaves
+// it, so this only has to fill the tallest window plausibly in use (some 60 rows
+// in one 2,000px tall) with room to scroll back, while keeping each redraw,
+// which carries every row, small.
+const LIST_ROWS = 200;
 
-/** One column of the Recent table: (1) its header, (2) whether it holds a
- *  figure, which right-aligns it, (3) its width in px, which a column of
- *  free text leaves out so as to share what the others leave of the
- *  viewport, and (4) whether it shows only in a wide table. */
+/** One column of a table: (1) its header, (2) whether it holds a figure, which
+ *  right-aligns it, (3) its width in px, which a column of free text leaves out
+ *  so as to share what the others leave of the viewport, and (4) whether it
+ *  shows only in a wide table. */
 interface Column {
   head: string;
   num?: boolean;
@@ -49,30 +69,44 @@ interface Column {
 }
 
 // How far the shade of a row reaches past its text on either side, in px. The
-// table is wider than the sections above it by as much, which leaves its text
-// lined up with theirs.
+// tables are wider than the sections above them by as much, which leaves their
+// text lined up with theirs.
 const ROW_INSET = 8;
 
-// The Recent table's columns, in the order its rows' cells follow. A width is
-// the column's worst-case content at the table's 12px type, as measured in
-// the macOS system font, plus the 12px gutter that every cell but the last
+// The columns of the table of workspaces, in the order its rows' cells follow. A
+// width is the column's worst-case content at the table's 12px type, as measured
+// in the macOS system font, plus the 12px gutter that every cell but the last
 // keeps as its padding-right, so that no figure is ever cut short and the
-// figures sit as close together as their worst cases allow. The worst cases
-// are (1) the year-less "MM-DD HH:MM:SS" stamp, (2) an 8-char session, (3) an
-// input count rounded to three significant figures ("28.4M"), (4) the Cache
-// Read, Cache Write and Uncached headers, which are wider than any count
-// rounded that way below them, (5) a seven-digit output count ("9,999,999"),
-// (6) the Requests header, which is wider than any four-digit count ("9,999")
-// below it, (7) a request time under ten hours ("9h 59min 59sec"), (8) a
-// speed below 1000 ("999.99 tok/s"), and (9) a cost below $10,000
-// ("$9,999.99"). Workspace and Model | Effort, whose text has no such bound,
-// split what the viewport has left, ellipsizing what overflows, with the full
-// text on hover. The wide columns split Input as its hover does, and show
-// only where the table can spare them (see RECENT_WIDE_WIDTH). The first and
-// last columns add the ROW_INSET that their cells keep on the outer side.
-const RECENT_COLUMNS: Column[] = [
-  { head: "When (Local)", width: 106 + ROW_INSET },
+// figures sit as close together as their worst cases allow. The worst cases here
+// are (1) the year-less "MM-DD HH:MM:SS" stamp, (2) the Interactions header,
+// which is wider than any six-digit count below it, and (3) a cost below $10,000,
+// or below $100,000 over a year, behind the mark of a lower bound. Workspace,
+// whose text has no such bound, takes what the viewport has left, ellipsizing
+// what overflows, with the full path on hover. The last column adds the
+// ROW_INSET that its cells keep on the outer side.
+const WORKSPACE_COLUMNS: Column[] = [
   { head: "Workspace" },
+  { head: "Last Active", width: 106 },
+  { head: "Interactions", num: true, width: 82 },
+  { head: "Today", num: true, width: 84 },
+  { head: "This Week", num: true, width: 84 },
+  { head: "This Month", num: true, width: 84 },
+  { head: "Last Month", num: true, width: 84 },
+  { head: "Past Year", num: true, width: 80 + ROW_INSET },
+];
+
+// The list's columns, with their widths set the same way. The worst cases are
+// (1) the same stamp, (2) an 8-char session, (3) an input count rounded to three
+// significant figures ("28.4M"), (4) the Cache Read, Cache Write and Uncached
+// headers, which are wider than any count rounded that way below them, (5) a
+// seven-digit output count ("9,999,999"), (6) the Requests header, which is
+// wider than any four-digit count ("9,999") below it, (7) a request time under
+// ten hours ("9h 59min 59sec"), (8) a speed below 1000 ("999.99 tok/s"), and (9)
+// a cost below $10,000 ("$9,999.99"). Here Model | Effort takes what is left.
+// The wide columns split Input as its hover does, and show only where the table
+// can spare them (see LIST_WIDE_WIDTH).
+const LIST_COLUMNS: Column[] = [
+  { head: "When (Local)", width: 106 + ROW_INSET },
   { head: "Session", width: 74 },
   { head: "Model | Effort" },
   { head: "Input", num: true, width: 50 },
@@ -86,48 +120,76 @@ const RECENT_COLUMNS: Column[] = [
   { head: "Cost", num: true, width: 62 + ROW_INSET },
 ];
 
-// The least width a free-text column keeps, its gutter included, which holds
-// either one's header whole and a dozen characters of its text. Where the
-// window cannot spare this and the widths set for the columns that always
-// show, the table stops narrowing and scrolls sideways within its box instead.
-const FLEX_MIN_WIDTH = 92;
+// The least width that Workspace keeps, which holds a name of some fifteen
+// characters beside the mark of the window's own, and that Model | Effort does,
+// which holds its header and a dozen characters, their gutters included. Where
+// the window cannot spare it and the widths set for the columns that always
+// show, a table stops narrowing and scrolls sideways within its box instead.
+const WORKSPACE_MIN_WIDTH = 180;
+const MODEL_MIN_WIDTH = 92;
 
-// The least width a free-text column keeps while the wide columns show, its
+// The least width that Model | Effort keeps while the wide columns show, its
 // gutter included, which holds a model label such as "claude-sonnet-5-5 |
 // medium" (163px) whole. The wide columns repeat what Input's hover gives, so
-// they take only the width that the free-text columns can spare beyond this.
-const FLEX_WIDE_WIDTH = 176;
+// they take only the width that it can spare beyond this.
+const MODEL_WIDE_WIDTH = 176;
 
-// The table's least width, below which it scrolls sideways.
-const RECENT_MIN_WIDTH = RECENT_COLUMNS.filter((c) => !c.wide).reduce(
-  (sum, c) => sum + (c.width ?? FLEX_MIN_WIDTH),
-  0,
+/** What a table takes across, in px, with `free` for its column of free text. */
+function widthOf(columns: Column[], free: number): number {
+  return columns.reduce((sum, c) => sum + (c.width ?? free), 0);
+}
+
+// Each table's least width, below which it scrolls sideways.
+const WORKSPACES_WIDTH = widthOf(WORKSPACE_COLUMNS, WORKSPACE_MIN_WIDTH);
+const LIST_WIDTH = widthOf(
+  LIST_COLUMNS.filter((c) => !c.wide),
+  MODEL_MIN_WIDTH,
 );
 
-// The width from which the table shows its wide columns too.
-const RECENT_WIDE_WIDTH = RECENT_COLUMNS.reduce(
-  (sum, c) => sum + (c.width ?? FLEX_WIDE_WIDTH),
-  0,
-);
+// The width from which the list shows its wide columns too.
+const LIST_WIDE_WIDTH = widthOf(LIST_COLUMNS, MODEL_WIDE_WIDTH);
 
-// The table's column widths and header row, the same on every redraw. A wide
-// column's col and header carry the class that hides them until the table is
-// wide, as its cell in each row does.
-const RECENT_HEAD = [
-  "<colgroup>",
-  ...RECENT_COLUMNS.map((c) => {
-    const cls = c.wide ? ' class="wide"' : "";
-    const style = c.width ? ` style="width:${c.width}px"` : "";
-    return `<col${cls}${style} />`;
-  }),
-  "</colgroup><thead><tr>",
-  ...RECENT_COLUMNS.map((c) => {
-    const names = [c.num ? "num" : "", c.wide ? "wide" : ""].filter(Boolean);
-    const cls = names.length > 0 ? ` class="${names.join(" ")}"` : "";
-    return `<th${cls}>${escapeHtml(c.head)}</th>`;
-  }),
-  "</tr></thead>",
-].join("");
+// The width from which the cost totals and the heat map sit side by side: what
+// the totals take, at most some 310px, and the heat map, with a gap between them.
+const OVERVIEW_GAP = 56;
+const OVERVIEW_WIDTH = 310 + OVERVIEW_GAP + HEAT_MAP_WIDTH;
+
+/** A table's column widths and header row, the same on every redraw. A wide
+ *  column's col and header carry the class that hides them until the table is
+ *  wide, as its cell in each row does. */
+function tableHead(columns: Column[]): string {
+  return [
+    "<colgroup>",
+    ...columns.map((c) => {
+      const cls = c.wide ? ' class="wide"' : "";
+      const style = c.width ? ` style="width:${c.width}px"` : "";
+      return `<col${cls}${style} />`;
+    }),
+    "</colgroup><thead><tr>",
+    ...columns.map((c) => {
+      const names = [c.num ? "num" : "", c.wide ? "wide" : ""].filter(Boolean);
+      const cls = names.length > 0 ? ` class="${names.join(" ")}"` : "";
+      return `<th${cls}>${escapeHtml(c.head)}</th>`;
+    }),
+    "</tr></thead>",
+  ].join("");
+}
+const WORKSPACES_HEAD = tableHead(WORKSPACE_COLUMNS);
+const LIST_HEAD = tableHead(LIST_COLUMNS);
+
+/** A workspace as the tab shows it. */
+interface ShownWorkspace extends WorkspaceActivity {
+  name: string;
+  /** Whether it is in a folder open in this window. */
+  open: boolean;
+}
+
+/** What the page sends: that it has loaded, the workspace picked in the table,
+ *  by its path, or that older interactions were asked for. */
+interface PageMessage {
+  type?: "ready" | "workspace" | "older";
+  path?: unknown;
+}
 
 export class StatsPanel {
   private panel: vscode.WebviewPanel | undefined;
@@ -135,6 +197,12 @@ export class StatsPanel {
   // The body the page last received, so a redraw that changes nothing sends
   // nothing.
   private shown: string | undefined;
+  // The workspace whose interactions are listed, by its path, whether it was
+  // picked on the page, and how many of its interactions the list goes back.
+  private listed: { path?: string; picked: boolean; rows: number } = {
+    picked: false,
+    rows: LIST_ROWS,
+  };
 
   constructor(
     private readonly store: SpeedStore,
@@ -162,8 +230,13 @@ export class StatsPanel {
     // The page asks for the current body each time it loads. A reload by VS
     // Code rewrites the page from the html assigned below, which would
     // otherwise show that first render until the next change.
-    this.panel.webview.onDidReceiveMessage((msg: { type?: string }) => {
+    this.panel.webview.onDidReceiveMessage((msg: PageMessage) => {
       if (msg?.type === "ready") this.redraw(true);
+      else if (msg?.type === "workspace") this.pick(msg.path);
+      else if (msg?.type === "older") {
+        this.listed.rows += LIST_ROWS;
+        this.redraw();
+      }
     });
     // Every body carries the hover delay, so a changed one reaches the page
     // with a redraw.
@@ -179,6 +252,7 @@ export class StatsPanel {
       this.stopTimer();
       this.panel = undefined;
       this.shown = undefined;
+      this.listed = { picked: false, rows: LIST_ROWS };
       this.onVisibilityChange(false);
     });
   }
@@ -192,6 +266,15 @@ export class StatsPanel {
   /** Redraw outside the usual triggers, for a change (an edited price table)
    *  that alters what is rendered without altering the shared state. */
   refresh(): void {
+    this.redraw();
+  }
+
+  /** List the interactions of the workspace picked on the page, by its path. */
+  private pick(workspace: unknown): void {
+    if (typeof workspace !== "string") return;
+    const same = workspace === this.listed.path;
+    const rows = same ? this.listed.rows : LIST_ROWS;
+    this.listed = { path: workspace, picked: true, rows };
     this.redraw();
   }
 
@@ -260,95 +343,232 @@ export class StatsPanel {
       <div class="hero-sub">Output Tokens (Thinking + Text) / Total Request Time</div>`;
   }
 
-  /** The totals and the latest interactions of every machine counted. */
+  /** The totals and the interactions of every machine counted. */
   private renderAll(now: number): string {
-    const prices = this.billing.prices();
     const cost = {
       local: this.store.getCosts(now, "local"),
       utc: this.store.getCosts(now, "utc"),
     };
-    const recentRows = this.store
-      .getRecent(RECENT_ROWS)
-      .map((t) => {
-        // Another machine's row costs what it was counted at there, as its part
-        // of the totals does.
-        const rv = viewOf(t, now, t.machine ? undefined : prices);
-        const session = rv.sessionId ? rv.sessionId.slice(0, 8) : "-";
-        // Model column reads e.g. "claude-opus-5-5 | max": the id without a
-        // vendor namespace (see fmtModel) plus the lowercased effort level.
-        const name = fmtModel(rv.model);
-        const effort = rv.effort ? rv.effort.toLowerCase() : "";
-        const modelCell = effort ? `${name} | ${effort}` : name;
-        // Workspace column shows just the innermost folder ("claude-speedometer"),
-        // the part that identifies the project; the full path is the tooltip.
-        // It falls back to "-" for turns whose transcript could not be read, and
-        // for history recorded before paths were resolved.
-        // A row of another machine's names the machine there too.
-        const workspace = rv.workspace;
-        const workspaceCell = workspace ? leafDir(workspace) : "-";
-        const workspaceTip = [workspace, t.machine && `On ${t.machine}`]
-          .filter(Boolean)
-          .join("\n");
-        // Input column reads e.g. "4.25M": every request's whole prompt,
-        // summed and rounded (see fmtIntCompact). The tooltip has the exact
-        // count and its split between the cache and the uncached remainder,
-        // which a wide table also shows in the columns after it.
-        const inputCell = fmtIntCompact(rv.totalInputTokens);
-        const inputTip = inputBreakdown(rv);
-        // Cost column reads e.g. "$0.81", or "unpriced" where nothing could
-        // put a figure on the interaction. A figure Claude Code did not
-        // supply, or its absence, explains itself on hover.
-        const costTip = costProvenance(rv, t.machine);
-        // The key lets the page match each row to the one it already shows,
-        // so rows arriving above leave the rest, and the scroll, in place.
-        // Percent-encoding makes the NUL separators safe in an attribute.
-        const key = encodeURIComponent(turnKey(t));
-        return `<tr data-key="${key}">
-          <td${tip(fmtTimestamp(rv.lastMs))}>${fmtTimestampShort(rv.lastMs)}</td>
-          <td${workspaceTip ? tip(workspaceTip) : ""}>${escapeHtml(workspaceCell)}</td>
-          <td>${escapeHtml(session)}</td>
-          <td${tip(modelDetail(rv))}>${escapeHtml(modelCell)}</td>
-          <td class="num"${tip(inputTip)}>${inputCell}</td>
-          ${inputPartCell(rv.cacheReadTokens)}
-          ${inputPartCell(rv.cacheCreationTokens)}
-          ${inputPartCell(rv.inputTokens)}
-          <td class="num">${fmtInt(rv.outputTokens)}</td>
-          <td class="num">${fmtInt(rv.requests)}</td>
-          <td class="num">${fmtTime(rv.totalMs)}</td>
-          <td class="num">${speedCell(rv)}</td>
-          <td class="num"${costTip ? tip(costTip) : ""}>${fmtPricedCost(rv.cost)}</td>
-        </tr>`;
-      })
-      .join("");
-
+    const { days, workspaces, unplaced } = activityOf(
+      this.store,
+      addWindows(cost.local.map((part) => part.windows)),
+      now,
+    );
     return `
 
       <hr />
-      <h3>Cost</h3>
-      ${costTable(cost, now)}${machinesLine(this.store.getMachines(), now)}
+      <div class="overview">
+        <div class="costs">
+          <h3>Cost</h3>
+          ${costTable(cost, now)}${machinesLine(this.store.getMachines(), now)}
+        </div>
+        <hr />
+        <div class="activity">
+          <h3>Activity</h3>
+          ${heatMap(days)}
+        </div>
+      </div>
 
       <hr />
-      <h3>Recent interactions</h3>
-      <div class="recent-scroll">
-        <table class="recent">
-          ${RECENT_HEAD}
-          <tbody>${recentRows}</tbody>
+      <h3>Workspaces</h3>
+      ${this.renderWorkspaces(arrange(workspaces), unplaced, now)}
+      <p class="muted note">An interaction is one prompt's API calls to one
+      model, so a helper call on another model, such as the Haiku call that
+      names a session, counts as its own. Activity and Workspaces count those of
+      every Claude Code session in the past year, whichever model or provider
+      they ran on, as far back as history is kept. A workspace is the folder a
+      session runs in. Input adds up the prompt each of an interaction's calls
+      sent, cache reads and writes included, with the breakdown on hover, and in
+      columns of its own once the tab is wide enough. Request Time adds up how
+      long each call took. Cost totals accrue from when telemetry was enabled.
+      Days start at midnight in your time zone, or at midnight UTC in the column
+      that says so, and weeks on Sunday. Interactions Claude Code cannot price
+      are costed from configured rates, and hovering such a cost says where its
+      figure came from. One with no rate reads "unpriced", and any total that
+      includes it is marked \u2265.</p>`;
+  }
+
+  /** The table of workspaces, and the list of one's interactions below it. */
+  private renderWorkspaces(
+    workspaces: ShownWorkspace[],
+    unplaced: WorkspaceCosts | undefined,
+    now: number,
+  ): string {
+    const listed = this.choose(workspaces);
+    if (!listed)
+      return `<p class="muted">No interactions in the past year.</p>`;
+    const prices = this.billing.prices();
+    const interactions = selectRecent(listed.turns, this.listed.rows);
+    const older = listed.count - interactions.length;
+    return `<div class="table-scroll workspaces-scroll">
+        <table class="rows workspaces">
+          ${WORKSPACES_HEAD}
+          <tbody>${workspaces
+            .map((w) => workspaceRow(w, w === listed))
+            .join("")}${unplaced ? unplacedRow(unplaced) : ""}</tbody>
         </table>
       </div>
-      <p class="muted note">Each row is one prompt's API calls to one model, so
-      a helper call on another model, such as the Haiku call that names a
-      session, gets its own row. Input adds up the prompt each of those
-      calls sent, cache reads and writes included, with the breakdown on
-      hover, and in columns of its own once the tab is wide enough. Request
-      Time adds up how long each call took. Stats span all Claude Code
-      sessions, not just this window. Cost totals accrue from when telemetry
-      was enabled. Their days start at midnight in the time zone each column
-      names, and their weeks on Sunday.
-      Interactions Claude Code cannot price are costed from configured rates,
-      and hovering such a cost says where its figure came from. One with no
-      rate reads "unpriced", and any total that includes it is marked
-      \u2265.</p>`;
+
+      <h3 class="of">Interactions in <span>${escapeHtml(listed.name)}</span></h3>
+      <div class="table-scroll list-scroll" data-key="${escapeHtml(listed.path)}">
+        <table class="rows list">
+          ${LIST_HEAD}
+          <tbody>${interactions
+            .map((t) => interactionRow(t, now, prices))
+            .join("")}</tbody>
+        </table>
+        ${older > 0 ? `<button type="button" class="older" data-older>Show older interactions (${fmtInt(older)} more)</button>` : ""}
+      </div>`;
   }
+
+  /**
+   * The workspace whose interactions to list: the one picked on the page, and
+   * until one is, the one open in this window. In a window whose folder has no
+   * interactions it stays with the one it began with, the latest at the time,
+   * rather than switch whenever another has an interaction.
+   */
+  private choose(workspaces: ShownWorkspace[]): ShownWorkspace | undefined {
+    const before = workspaces.find((w) => w.path === this.listed.path);
+    if (before && (this.listed.picked || before.open)) return before;
+    const next = workspaces.find((w) => w.open) ?? before ?? workspaces[0];
+    if (next !== before) {
+      this.listed = { path: next?.path, picked: false, rows: LIST_ROWS };
+    }
+    return next;
+  }
+}
+
+/** The workspaces in the order the table has them: those open in this window,
+ *  then the others, each from the latest active, and the interactions whose
+ *  workspace was not found last. */
+function arrange(workspaces: WorkspaceActivity[]): ShownWorkspace[] {
+  const names = workspaceNames(workspaces.map((w) => w.path).filter(Boolean));
+  const folders = windowFolders();
+  const rank = (w: ShownWorkspace): number => (w.open ? 0 : w.path ? 1 : 2);
+  return workspaces
+    .map((w) => ({
+      ...w,
+      name: names.get(w.path) ?? "Unknown",
+      open: folders.some((folder) => isWithinDir(w.path, folder)),
+    }))
+    .sort((a, b) => rank(a) - rank(b) || b.lastMs - a.lastMs);
+}
+
+/** The folders open in this window, each also by the path it really has, which
+ *  is the one Claude Code goes by where the folder was opened through a link. */
+function windowFolders(): string[] {
+  return (vscode.workspace.workspaceFolders ?? [])
+    .filter(({ uri }) => uri.scheme === "file")
+    .flatMap(({ uri }) => {
+      try {
+        return [uri.fsPath, fs.realpathSync(uri.fsPath)];
+      } catch {
+        return [uri.fsPath];
+      }
+    });
+}
+
+/** A workspace's row: its name and where its folder is, with the full path on
+ *  hover and the machines it was worked in on where another is among them, when
+ *  it was last active, how many interactions it had, and what they cost. */
+function workspaceRow(w: ShownWorkspace, listed: boolean): string {
+  const key = escapeHtml(w.path);
+  const hover = [w.path || UNKNOWN_WORKSPACE, machinesOf(w.turns)]
+    .filter(Boolean)
+    .join("\n");
+  const open = w.open ? `<span class="here">this window</span>` : "";
+  return `<tr data-key="${key}" data-workspace="${key}"${listed ? ` class="listed"` : ""}>
+          <td${tip(hover)}><div class="workspace"><div><button type="button" aria-pressed="${listed}">${escapeHtml(w.name)}</button>${open}</div><span>${escapeHtml(parentOf(w.path))}</span></div></td>
+          <td${tip(fmtTimestamp(w.lastMs))}>${fmtTimestampShort(w.lastMs)}</td>
+          <td class="num">${fmtInt(w.count)}</td>
+          ${costCells(w.costs)}
+        </tr>`;
+}
+
+/** The folder that a workspace's is in, from the home directory where it is
+ *  inside that. Another machine's path can have the other kind of separator. */
+function parentOf(workspace: string): string {
+  const parent = workspace.replace(/[/\\]+[^/\\]*[/\\]*$/, "");
+  const home = os.homedir();
+  return isWithinDir(parent, home) ? `~${parent.slice(home.length)}` : parent;
+}
+
+/** The row of what the workspaces leave of the Cost section's totals. */
+function unplacedRow(costs: WorkspaceCosts): string {
+  return `<tr data-key="unplaced" class="muted">
+          <td${tip(UNPLACED)}>No longer kept</td>
+          <td></td>
+          <td></td>
+          ${costCells(costs)}
+        </tr>`;
+}
+
+/** A row's cells for its cost over each window. */
+function costCells(costs: WorkspaceCosts): string {
+  const { today, week, month, lastMonth, year } = costs;
+  return [today, week, month, lastMonth, year]
+    .map((w) => {
+      const zero = w.usd === 0 && !w.lowerBound ? " zero" : "";
+      return `<td class="num${zero}"${markTip(w)}>${fmtCostWindow(w)}</td>`;
+    })
+    .join("");
+}
+
+/** The machines that interactions ran on, where another is among them: "On
+ *  old-laptop", or "On this machine and old-laptop". */
+function machinesOf(turns: readonly ListedTurn[]): string {
+  const others = new Set(turns.map((t) => t.machine));
+  const own = others.delete(undefined);
+  if (others.size === 0) return "";
+  const names = [...others].map(String).sort();
+  if (own) names.unshift("this machine");
+  return `On ${new Intl.ListFormat("en").format(names)}`;
+}
+
+/** An interaction's row in the list. */
+function interactionRow(
+  t: ListedTurn,
+  now: number,
+  prices: PriceTable,
+): string {
+  // An interaction of another machine's costs what it was counted at there, and
+  // one filed with its month what it was counted at then, as their parts of the
+  // totals do.
+  const v = viewOf(t, now, t.machine || t.filed ? undefined : prices);
+  const session = v.sessionId ? v.sessionId.slice(0, 8) : "-";
+  const sessionTip = t.machine ? tip(`On ${t.machine}`) : "";
+  // Model column reads e.g. "claude-opus-5-5 | max": the id without a vendor
+  // namespace (see fmtModel) plus the lowercased effort level.
+  const name = fmtModel(v.model);
+  const effort = v.effort ? v.effort.toLowerCase() : "";
+  const model = effort ? `${name} | ${effort}` : name;
+  // Input column reads e.g. "4.25M": every request's whole prompt, summed and
+  // rounded (see fmtIntCompact). The tooltip has the exact count and its split
+  // between the cache and the uncached remainder, which a wide table also shows
+  // in the columns after it.
+  const input = fmtIntCompact(v.totalInputTokens);
+  // Cost column reads e.g. "$0.81", or "unpriced" where nothing could put a
+  // figure on the interaction. A figure Claude Code did not supply, or its
+  // absence, explains itself on hover.
+  const costTip = costProvenance(v, t);
+  // The key lets the page match each row to the one it already shows, so rows
+  // arriving above leave the rest, and the scroll, in place. Percent-encoding
+  // makes the NUL separators safe in an attribute.
+  const key = encodeURIComponent(rowKey(t));
+  return `<tr data-key="${key}">
+          <td${tip(fmtTimestamp(v.lastMs))}>${fmtTimestampShort(v.lastMs)}</td>
+          <td${sessionTip}>${escapeHtml(session)}</td>
+          <td${tip(modelDetail(v))}>${escapeHtml(model)}</td>
+          <td class="num"${tip(inputBreakdown(v))}>${input}</td>
+          ${inputPartCell(v.cacheReadTokens)}
+          ${inputPartCell(v.cacheCreationTokens)}
+          ${inputPartCell(v.inputTokens)}
+          <td class="num">${fmtInt(v.outputTokens)}</td>
+          <td class="num">${fmtInt(v.requests)}</td>
+          <td class="num">${fmtTime(v.totalMs)}</td>
+          <td class="num">${speedCell(v)}</td>
+          <td class="num"${costTip ? tip(costTip) : ""}>${fmtPricedCost(v.cost)}</td>
+        </tr>`;
 }
 
 /** What each machine adds to the cost windows with days starting at local
@@ -378,6 +598,15 @@ const UNRESOLVED_ENDPOINT_FIX =
 const LOWER_BOUND_TITLE =
   "Lower bound: this window contains interactions that have never had a " +
   "configured rate, which contribute nothing to the total.";
+
+const UNKNOWN_WORKSPACE =
+  "Interactions of sessions whose transcript was not found, which is where " +
+  "the folder a session runs in is read from.";
+
+const UNPLACED =
+  "Cost of interactions that are no longer kept, so that their workspaces are " +
+  "not known. Versions before 1.9.5 kept them for 7 days, and their days' " +
+  "totals for longer.";
 
 const APPROXIMATE_TITLE =
   "Approximate: this window starts or ends partway through a UTC day whose " +
@@ -411,13 +640,18 @@ function costCell(costs: MachineCosts[], key: keyof CostWindows): string {
   const parts = costs.map(
     (c) => `${c.machine ?? "This machine"}: ${fmtCostWindow(c.windows[key])}`,
   );
-  const lines = [
-    ...(parts.length > 1 ? parts : []),
+  return `<td${markTip(w, parts.length > 1 ? parts : [])}>${fmtCostWindow(w)}</td>`;
+}
+
+/** The hover of a total, if it has any: the lines given, then what each mark on
+ *  it means. */
+function markTip(w: CostWindow, lines: string[] = []): string {
+  const all = [
+    ...lines,
     w.approximate ? APPROXIMATE_TITLE : "",
     w.lowerBound ? LOWER_BOUND_TITLE : "",
   ].filter(Boolean);
-  const hover = lines.length > 0 ? tip(lines.join("\n")) : "";
-  return `<td${hover}>${fmtCostWindow(w)}</td>`;
+  return all.length > 0 ? tip(all.join("\n")) : "";
 }
 
 /** The line below the totals that names the other machines in them and says how
@@ -436,7 +670,7 @@ function machinesLine(
       <p class="muted machines">Includes ${escapeHtml(names)}</p>`;
 }
 
-/** Hover text for a Recent row's Model cell: the full id, which the cell
+/** Hover text for a row's Model cell: the full id, which the cell
  *  shows without a vendor namespace and may cut short, with the effort level,
  *  then a line of its own for each of fast mode being on and the row being
  *  web searches run on Anthropic's API. */
@@ -448,7 +682,7 @@ function modelDetail(v: TurnView): string {
   return lines.join("\n");
 }
 
-/** Hover text for a Recent row's Cost cell, saying where a figure Claude Code
+/** Hover text for a row's Cost cell, saying where a figure Claude Code
  *  did not supply came from, or why there is none, so that a recomputed,
  *  remembered or missing figure explains itself. It names the endpoint the
  *  interaction went to, which is what decided the figure, and where there was
@@ -456,8 +690,9 @@ function modelDetail(v: TurnView): string {
  *  the interaction when nothing did. Claude Code's own figure has nothing to
  *  explain and gets no hover, while web searches and auto mode checks billed
  *  by Anthropic say where their figure came from instead. An interaction of
- *  another machine's was priced there, or is to be. */
-function costProvenance(v: TurnView, machine?: string): string | undefined {
+ *  another machine's was priced there, or is to be, and one filed with its
+ *  month keeps the cost it was filed at. */
+function costProvenance(v: TurnView, t: ListedTurn): string | undefined {
   if (v.autoModeChecks !== undefined) return checksProvenance(v);
   if (v.webSearches !== undefined) {
     const searches =
@@ -475,10 +710,15 @@ function costProvenance(v: TurnView, machine?: string): string | undefined {
   if (v.cost.state === "upstream") return undefined;
   const model = v.model ?? "this model";
   const where = v.endpoint ? fmtEndpoint(v.endpoint) : "an unresolved endpoint";
-  if (machine) {
+  if (t.machine) {
     return v.cost.state === "unpriced"
-      ? `${machine} has no rate for ${model} at ${where}. Set one there to price it.`
-      : `Priced on ${machine}, at the rate that last applied there to ${model} at ${where}.`;
+      ? `${t.machine} has no rate for ${model} at ${where}. Set one there to price it.`
+      : `Priced on ${t.machine}, at the rate that last applied there to ${model} at ${where}.`;
+  }
+  if (t.filed) {
+    return v.cost.state === "unpriced"
+      ? `No rate was configured for ${model} at ${where}, and the interaction is too old for one set now to price it.`
+      : `Priced at the rate that last applied to ${model} at ${where}. The interaction is too old for a rate set now to change its cost.`;
   }
   const lines: string[] = [];
   if (v.cost.state === "recomputed") {
@@ -530,7 +770,7 @@ function checksProvenance(v: TurnView): string {
   return `${source}, which the tool recorded in ${record} without a cost${which}.`;
 }
 
-/** A Recent row's Speed cell, or "-" where no request time was reported, as
+/** A row's Speed cell, or "-" where no request time was reported, as
  *  for a row of auto mode checks, whose record gives none: there the speed is
  *  unknown rather than nothing. */
 function speedCell(v: TurnView): string {
@@ -538,7 +778,7 @@ function speedCell(v: TurnView): string {
   return `${fmtTokPerSec(v.totalTokPerSec)} <span class="unit">tok/s</span>`;
 }
 
-/** Hover text for a Recent row's Input cell: the exact count behind the
+/** Hover text for a row's Input cell: the exact count behind the
  *  rounded figure, then how it splits between the cache and the uncached
  *  remainder, one part per line. */
 function inputBreakdown(v: TurnView): string {
@@ -551,7 +791,7 @@ function inputBreakdown(v: TurnView): string {
   ].join("\n");
 }
 
-/** A Recent row's cell for one part of its Input, in a column that shows only
+/** A row's cell for one part of its Input, in a column that shows only
  *  in a wide table: rounded as Input is, with the exact count on hover
  *  wherever the rounding drops digits. */
 function inputPartCell(tokens: number): string {
@@ -559,31 +799,6 @@ function inputPartCell(tokens: number): string {
   const exact = fmtInt(tokens);
   const hover = cell === exact ? "" : tip(exact);
   return `<td class="num wide"${hover}>${cell}</td>`;
-}
-
-/** The innermost folder of a workspace path ("~/apps/my-project" -> "my-project"),
- *  which is what identifies the project at a glance. Splits on both separators so
- *  a Windows path resolves too, and falls back to the whole string if the path has
- *  no named segment (e.g. "/"). */
-function leafDir(p: string): string {
-  const parts = p.split(/[/\\]/).filter(Boolean);
-  return parts.length > 0 ? parts[parts.length - 1] : p;
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-/** Attributes giving an element the page's own tooltip. The same text is its
- *  accessible description, the part of a native title that assistive tech
- *  reads. */
-function tip(text: string): string {
-  const t = escapeHtml(text);
-  return ` data-tip="${t}" aria-description="${t}"`;
 }
 
 /** The editor's delay before its hovers appear, so the tooltips of the tab, an
@@ -599,7 +814,7 @@ function newNonce(): string {
   return randomBytes(16).toString("hex");
 }
 
-// The page's one script, which does two things.
+// The page's one script, which does three things.
 //
 // It patches each body the extension sends into the live page: a node is kept
 // wherever the new markup has one of the same kind at the same position (a
@@ -607,9 +822,13 @@ function newNonce(): string {
 // attributes that differ are rewritten, so the cell under the pointer stays
 // the same element through a redraw. Only #content is patched, leaving the
 // tooltip, this script, and the body's own attributes (where VS Code stamps
-// its theme and role) as they are. Once the Recent table is scrolled, the rows
-// in view stay where they are as new ones arrive above them, and scrolled or
-// not, the rows keep the shade they had.
+// its theme and role) as they are. Once the list is scrolled, the rows in view
+// stay where they are as new ones arrive above them, and scrolled or not, the
+// rows keep the shade they had. The list of another workspace is another
+// element, and so starts at its top.
+//
+// It tells the extension which workspace is picked, and when older interactions
+// are asked for, and shows either once the body that comes back has it.
 //
 // It draws the tooltips itself rather than leaving them to native titles,
 // whose timing on macOS the page cannot control: Chromium restarts the
@@ -620,7 +839,7 @@ function newNonce(): string {
 // it then moves within it, and, as the workbench's hovers do, at once when
 // reached within INSTANT_MS of the last one hiding, so running down a column
 // reads each value without waiting again.
-// Scrolling the table is not running down it: a scroll that carries a value
+// Scrolling a table is not running down it: a scroll that carries a value
 // out from under the pointer hides its tooltip, and the next waits out the
 // delay.
 const PAGE_SCRIPT = `(() => {
@@ -657,26 +876,29 @@ const PAGE_SCRIPT = `(() => {
     want.forEach((node, i) => {
       const old = have[i];
       if (!old) live.appendChild(node);
-      else if (old.nodeType !== node.nodeType || old.nodeName !== node.nodeName)
+      else if (old.nodeName !== node.nodeName || keyOf(old) !== keyOf(node))
         live.replaceChild(node, old);
       else patch(old, node);
     });
     for (const old of have.slice(want.length)) old.remove();
   }
-  function keyed(node) {
-    return node.nodeType === Node.ELEMENT_NODE && node.hasAttribute("data-key");
+  function keyOf(node) {
+    return node.nodeType === Node.ELEMENT_NODE ? node.getAttribute("data-key") : null;
   }
-  // Keyed children, the table's rows, are matched by key rather than by
+  function keyed(node) {
+    return keyOf(node) !== null;
+  }
+  // Keyed children, the rows of a table, are matched by key rather than by
   // position, so a row keeps its element, and its value, when rows arrive
   // above it: only the new rows are added, and only the stale ones removed.
   function patchKeyed(live, want) {
     const have = new Map();
     for (const node of Array.from(live.childNodes)) {
-      if (keyed(node)) have.set(node.getAttribute("data-key"), node);
+      if (keyed(node)) have.set(keyOf(node), node);
     }
     let spot = live.firstChild;
     for (const node of want) {
-      const key = node.getAttribute("data-key");
+      const key = keyOf(node);
       const old = have.get(key);
       have.delete(key);
       if (!old || old.nodeName !== node.nodeName) {
@@ -693,10 +915,10 @@ const PAGE_SCRIPT = `(() => {
       spot = rest;
     }
   }
-  // The topmost row of the Recent table not hidden under its header, once
-  // the table is scrolled at all: the row a redraw holds in place.
+  // The topmost row of the list not hidden under its header, once the list is
+  // scrolled at all: the row a redraw holds in place.
   function topRow() {
-    const box = content.querySelector(".recent-scroll");
+    const box = content.querySelector(".list-scroll");
     if (!box || box.scrollTop === 0) return null;
     const edge = box.querySelector("thead").getBoundingClientRect().bottom;
     for (const row of box.querySelectorAll("tbody tr")) {
@@ -705,20 +927,24 @@ const PAGE_SCRIPT = `(() => {
     return null;
   }
 
-  // Every other row of the Recent table is shaded, by position, so an odd
-  // number of rows arriving above a row would switch its shade, and with it
-  // that of every row in view. Which rows are shaded switches too wherever that
-  // leaves more of them as they were.
+  // Every other row of the list is shaded, by position, so an odd number of
+  // rows arriving above a row would switch its shade, and with it that of every
+  // row in view. Which rows are shaded switches too wherever that leaves more
+  // of them as they were, and starts over with the list of another workspace.
   function rowPositions() {
-    const rows = content.querySelectorAll("table.recent tbody tr");
+    const rows = content.querySelectorAll("table.list tbody tr");
     return new Map(Array.from(rows, (row, i) => [row, i]));
   }
   function holdShades(before) {
+    let kept = 0;
     let switched = 0;
     for (const [row, i] of rowPositions()) {
-      if (before.has(row)) switched += (i - before.get(row)) % 2 ? 1 : -1;
+      if (!before.has(row)) continue;
+      kept += 1;
+      if ((i - before.get(row)) % 2) switched += 1;
     }
-    if (switched > 0) content.classList.toggle("shade-odd");
+    if (kept === 0) content.classList.remove("shade-odd");
+    else if (switched > kept / 2) content.classList.toggle("shade-odd");
   }
 
   function show(fade) {
@@ -787,6 +1013,13 @@ const PAGE_SCRIPT = `(() => {
     if (!e.relatedTarget) hide();
   });
   document.addEventListener("mousedown", hide);
+  // A row is picked by a click anywhere on it, and by its name's button with the
+  // keyboard, which clicks it.
+  document.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-workspace]");
+    if (row) vscode.postMessage({ type: "workspace", path: row.dataset.workspace });
+    else if (e.target.closest("[data-older]")) vscode.postMessage({ type: "older" });
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") hide();
   });
@@ -803,15 +1036,15 @@ const PAGE_SCRIPT = `(() => {
     // page has, which a bare fragment would lose, shifting every position.
     const html = "<body>" + e.data.html;
     const next = new DOMParser().parseFromString(html, "text/html");
-    // Rows arriving above the ones in view push them down, so a scrolled
-    // table scrolls by as much. At the top, the new rows come into view.
+    // Rows arriving above the ones in view push them down, so a scrolled list
+    // scrolls by as much. At the top, the new rows come into view.
     const row = topRow();
     const top = row ? row.getBoundingClientRect().top : 0;
     const positions = rowPositions();
     patchChildren(content, next.body);
     holdShades(positions);
     if (row && row.isConnected) {
-      const box = row.closest(".recent-scroll");
+      const box = row.closest(".list-scroll");
       box.scrollTop += row.getBoundingClientRect().top - top;
     }
     // The element under the pointer may be another one now, or have a new
@@ -838,13 +1071,15 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
     color: var(--vscode-foreground);
     padding: 12px 16px;
   }
-  /* The tab fills the window: the sections above Recent keep their height,
-     the Recent table takes the rest and scrolls, and the note sits at the
-     bottom. The height is the window's, less the body's padding. */
+  /* The tab fills the window: the sections above the list keep their height,
+     the list takes the rest and scrolls, and the note sits at the bottom. The
+     height is the window's, less the body's padding. Its width decides whether
+     the cost totals and the heat map sit side by side. */
   #content {
     display: flex;
     flex-direction: column;
     min-height: calc(100vh - 24px);
+    container-type: inline-size;
   }
   hr {
     border: none;
@@ -858,6 +1093,18 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
     color: var(--vscode-descriptionForeground);
     margin: 0 0 8px 0;
   }
+  h3.of { margin-top: 16px; }
+  h3.of span { text-transform: none; letter-spacing: normal; font-size: 12px; color: var(--vscode-foreground); }
+  button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
   .head { display: flex; align-items: center; gap: 8px; }
   .title { font-weight: 600; }
   .muted { color: var(--vscode-descriptionForeground); font-size: 12px; }
@@ -865,56 +1112,90 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   .hero-num { font-size: 34px; font-weight: 700; line-height: 1; }
   .hero-unit { font-size: 14px; color: var(--vscode-descriptionForeground); }
   .hero-sub { font-size: 12px; color: var(--vscode-descriptionForeground); margin: 0; }
+  /* The totals beside the heat map, or above it with a rule between them where
+     the tab is too narrow for both. */
+  .overview { display: flex; flex-direction: column; }
+  .activity { max-width: ${HEAT_MAP_WIDTH}px; }
+  @container (min-width: ${OVERVIEW_WIDTH}px) {
+    .overview { flex-direction: row; gap: ${OVERVIEW_GAP}px; }
+    .overview > hr { display: none; }
+    .costs { flex: none; width: min-content; }
+  }
   /* Labels and totals keep to their own widths, however wide the window, with
      the totals right-aligned in columns wide enough for a five-figure one with
      a mark, so that a total gaining a digit moves nothing. */
-  table.cost { align-self: start; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  table.cost { border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; }
   table.cost th { font-weight: normal; color: var(--vscode-descriptionForeground); text-align: left; }
   table.cost th, table.cost td { padding: 0; }
   table.cost tr > :not(:first-child) { min-width: 7em; padding-left: 24px; text-align: right; }
   table.cost thead th { font-size: 12px; font-weight: 500; }
   table.cost tbody tr > * { padding-top: 5px; }
   .machines { margin: 8px 0 0; }
+${HEAT_MAP_CSS}
+  /* A table that scrolls within its box, whose text lines up with that of the
+     sections above, and whose width, which the table fills, decides what the
+     table shows. */
+  .table-scroll { flex: none; margin: 0 -${ROW_INSET}px; overflow: auto; scrollbar-gutter: stable; container-type: inline-size scroll-state; }
+  /* Shows every workspace while they are few, and otherwise eight and a half,
+     the cut one being the cue that more follow, or less in a short window. */
+  .workspaces-scroll { max-height: min(${19 + 8.5 * 21}px, 33vh); }
   /* Grows from nothing into the height the other sections leave, so the page
      itself scrolls only once that falls short of the header and five rows.
      The page script holds the rows in view in place as rows arrive, which
-     the browser's own scroll anchoring does not do for this table. Its width,
-     which the table fills, decides whether the wide columns show. */
-  .recent-scroll { flex: 1 1 0px; min-height: 114px; margin: 0 -${ROW_INSET}px; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; container-type: inline-size scroll-state; }
-  /* As wide as the window, its free-text columns taking what the others leave,
-     down to the least width that keeps each of them its header and a dozen
-     characters (see FLEX_MIN_WIDTH), below which it scrolls sideways within
-     its box. */
-  table.recent { width: 100%; min-width: ${RECENT_MIN_WIDTH}px; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
-  /* The wide columns show only where every column fits with each free-text
-     one keeping FLEX_WIDE_WIDTH, a column and its cells hiding together so
-     that no cell shifts into another's column. */
-  table.recent .wide { display: none; }
-  @container (min-width: ${RECENT_WIDE_WIDTH}px) {
-    table.recent col.wide { display: table-column; }
-    table.recent th.wide, table.recent td.wide { display: table-cell; }
+     the browser's own scroll anchoring does not do for this table. */
+  .list-scroll { flex: 1 1 0px; min-height: 114px; overflow-anchor: none; }
+  /* As wide as the window, the column of free text taking what the others
+     leave, down to the least width that it keeps (see WORKSPACE_MIN_WIDTH and
+     MODEL_MIN_WIDTH), below which the table scrolls sideways within its box. */
+  table.rows { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
+  table.workspaces { min-width: ${WORKSPACES_WIDTH}px; }
+  table.list { min-width: ${LIST_WIDTH}px; }
+  /* The wide columns show only where every column fits with Model | Effort
+     keeping MODEL_WIDE_WIDTH, a column and its cells hiding together so that no
+     cell shifts into another's column. */
+  table.list .wide { display: none; }
+  @container (min-width: ${LIST_WIDE_WIDTH}px) {
+    table.list col.wide { display: table-column; }
+    table.list th.wide, table.list td.wide { display: table-cell; }
   }
   /* Rows scroll under the header, so it takes the editor background that VS
      Code shows behind the page. */
-  table.recent thead { position: sticky; top: 0; background: var(--vscode-editor-background); }
+  table.rows thead { position: sticky; top: 0; z-index: 1; background: var(--vscode-editor-background); }
   /* With rows scrolled out of sight above, the header casts the shadow VS
      Code's own lists show at their top edge. */
   @container scroll-state(scrollable: top) {
-    table.recent thead { box-shadow: 0 6px 6px -6px var(--vscode-scrollbar-shadow); }
+    table.rows thead { box-shadow: 0 6px 6px -6px var(--vscode-scrollbar-shadow); }
   }
-  table.recent th { font-weight: 500; color: var(--vscode-descriptionForeground); text-align: left; }
-  table.recent th, table.recent td { padding: 2px 0; }
-  table.recent th:not(:last-child), table.recent td:not(:last-child) { padding-right: 12px; }
-  table.recent tr > :first-child { padding-left: ${ROW_INSET}px; }
-  table.recent tr > :last-child { padding-right: ${ROW_INSET}px; }
-  table.recent th.num, table.recent td.num { text-align: right; }
-  table.recent th, table.recent td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* Every other row is shaded, in the color VS Code gives the odd rows of its
-     own tables, which high contrast themes leave out. The page script switches
-     which rows those are as rows arrive (see holdShades). */
-  #content:not(.shade-odd) table.recent tbody tr:nth-child(even),
-  #content.shade-odd table.recent tbody tr:nth-child(odd) { background: var(--vscode-tree-tableOddRowsBackground); }
-  table.recent .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
+  table.rows th { font-weight: 500; color: var(--vscode-descriptionForeground); text-align: left; }
+  table.rows th, table.rows td { padding: 2px 0; }
+  table.rows th:not(:last-child), table.rows td:not(:last-child) { padding-right: 12px; }
+  table.rows tr > :first-child { padding-left: ${ROW_INSET}px; }
+  table.rows tr > :last-child { padding-right: ${ROW_INSET}px; }
+  table.rows th.num, table.rows td.num { text-align: right; }
+  table.rows th, table.rows td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Every other row of the list is shaded, in the color VS Code gives the odd
+     rows of its own tables, which high contrast themes leave out. The page
+     script switches which rows those are as rows arrive (see holdShades). */
+  #content:not(.shade-odd) table.list tbody tr:nth-child(even),
+  #content.shade-odd table.list tbody tr:nth-child(odd) { background: var(--vscode-tree-tableOddRowsBackground); }
+  table.list .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
+  /* A workspace's row is picked like an item of VS Code's own lists. Its height
+     is set, 21px below a header of 19px, for the box to cut one in half. */
+  table.workspaces { line-height: 15px; }
+  table.workspaces tbody td { padding-top: 3px; padding-bottom: 3px; }
+  tr[data-workspace] { cursor: pointer; }
+  tr[data-workspace]:hover { background: var(--vscode-list-hoverBackground); }
+  tr.listed, tr.listed:hover { background: var(--vscode-list-inactiveSelectionBackground); }
+  .vscode-high-contrast tr.listed { outline: 1px solid var(--vscode-contrastActiveBorder); outline-offset: -1px; }
+  /* Short of room, all of where the folder is gives way before any of its
+     name does. */
+  .workspace, .workspace > div { display: flex; align-items: center; gap: 8px; }
+  .workspace > div { flex: none; max-width: 100%; }
+  .workspace button, .workspace > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .here { flex: none; padding: 0 4px; border: 1px solid color-mix(in srgb, currentColor 40%, transparent); border-radius: 3px; font-size: 10px; line-height: 13px; }
+  .here, .workspace > span, .zero { color: var(--vscode-descriptionForeground); }
+  /* Clear of the scrollbar that macOS lays over the bottom of the box. */
+  .older { position: sticky; left: ${ROW_INSET}px; margin: 6px 0 18px ${ROW_INSET}px; font-size: 12px; color: var(--vscode-textLink-foreground); }
   .note { margin-top: 12px; }
   .empty { text-align: center; padding: 28px 8px; }
   code { background: var(--vscode-textCodeBlock-background); padding: 1px 4px; border-radius: 3px; }

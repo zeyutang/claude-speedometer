@@ -2,9 +2,16 @@ import { PricedCost } from "./pricing";
 import { CostWindow } from "./types";
 
 // Built once: toLocaleString builds a formatter on every call, some 10
-// microseconds each, which made fmtInt most of the cost of drawing the Recent
-// table's rows.
+// microseconds each, which made fmtInt and fmtCost most of the cost of drawing
+// the stats tab.
 const INT_FORMAT = new Intl.NumberFormat("en-US");
+const [CENTS_FORMAT, SUB_CENT_FORMAT] = [2, 4].map(
+  (digits) =>
+    new Intl.NumberFormat("en-US", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    })
+);
 
 export function fmtInt(n: number): string {
   return INT_FORMAT.format(Math.round(n));
@@ -138,11 +145,7 @@ export function fmtCost(usd: number): string {
   if (!usd) return "$0.00";
   // Group thousands ("$1,083.28", "$1,234,567.89"). Sub-cent amounts keep four
   // decimals so tiny per-interaction costs don't collapse to "$0.00".
-  const digits = usd < 0.01 ? 4 : 2;
-  return `$${usd.toLocaleString("en-US", {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  })}`;
+  return `$${(usd < 0.01 ? SUB_CENT_FORMAT : CENTS_FORMAT).format(usd)}`;
 }
 
 /** Claude Code's `speed` attribute: true only when fast mode is on. */
@@ -227,10 +230,10 @@ export function fmtTimestamp(ms: number): string {
   );
 }
 
-/** {@link fmtTimestamp} without the year: "MM-DD HH:MM:SS". The list holds the
- *  newest interactions, so the year is the one part of the stamp that seldom
- *  varies across it, and dropping it buys a column's worth of width. Callers
- *  pair it with the full stamp on hover. */
+/** {@link fmtTimestamp} without the year: "MM-DD HH:MM:SS". The stats tab goes
+ *  back a year, the newest first, so the year is the one part of the stamp that
+ *  seldom tells anything, and dropping it buys a column's worth of width.
+ *  Callers pair it with the full stamp on hover. */
 export function fmtTimestampShort(ms: number): string {
   const full = fmtTimestamp(ms);
   return full === "-" ? full : full.slice(5);

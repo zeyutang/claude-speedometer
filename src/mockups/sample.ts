@@ -14,11 +14,14 @@ export const NOW = Date.parse("2026-12-22T14:36:12-08:00");
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-// The interactions the Recent table lists, newest first: when each ended, in
-// local time, its project, its model and effort level, its requests, its tokens
-// (uncached input, output, cache reads and cache writes), and its request time
-// in ms. Those from the evening before count toward today in UTC alone.
-const LISTED = `
+// How far back the history goes, which is past the start of the heat map.
+const YEAR_DAYS = 380;
+
+// The latest interactions, newest first: when each ended, in local time, its
+// project, its model and effort level, its requests, its tokens (uncached input,
+// output, cache reads and cache writes), and its request time in ms. Those from
+// the evening before count toward today in UTC alone.
+const LATEST = `
   2026-12-22T14:35:48  web-app        claude-opus-5-6    high    14    28   9412  1288412   41870  134080
   2026-12-22T14:21:07  web-app        claude-opus-5-6    high     6    12   2874   486310   12455   43900
   2026-12-22T14:08:33  docs-site      glm-5.3            high     9  8240   5316   402880       0   61200
@@ -37,25 +40,75 @@ const LISTED = `
   .split("\n")
   .map((line) => line.trim().split(/\s+/));
 
-/** How many interactions the Recent table lists. */
-export const LISTED_COUNT = LISTED.length;
+// The projects of the year before those: how much of the work each one took, from
+// when to when, in days ago, and what it ran on.
+const PROJECTS: Record<
+  string,
+  { share: number; days: [number, number]; model: string; effort: string }
+> = {
+  "web-app": {
+    share: 5,
+    days: [280, 0],
+    model: "claude-opus-5-6",
+    effort: "high",
+  },
+  "api-server": {
+    share: 4,
+    days: [YEAR_DAYS, 0],
+    model: "claude-sonnet-5-6",
+    effort: "medium",
+  },
+  "data-pipeline": {
+    share: 2,
+    days: [170, 0],
+    model: "claude-opus-5-6",
+    effort: "xhigh",
+  },
+  "docs-site": { share: 1, days: [100, 0], model: "glm-5.3", effort: "high" },
+  "design-system": {
+    share: 3,
+    days: [330, 40],
+    model: "claude-sonnet-5-6",
+    effort: "medium",
+  },
+  "load-tests": {
+    share: 2,
+    days: [240, 190],
+    model: "claude-opus-5-6",
+    effort: "high",
+  },
+};
 
-// What each day before those cost, by day of the week from Sunday, and how much
-// of it came in the evening, which UTC counts toward the day after. They reach
-// back past the start of last month, and show only in the totals.
-const DAILY_USD = [6.4, 24.1, 31.7, 28.9, 35.2, 22.6, 4.8];
-const EVENING_SHARE = 0.2;
-const DAYS_BACK = 60;
+// How many interactions a day of that year had at most, by day of the week from
+// Sunday, and the weeks off, in days ago, when it had none.
+const MOST = [4, 13, 17, 15, 18, 12, 3];
+const WEEKS_OFF = [137, 121];
 
-// Each project's session, whose id the table shortens.
+export const PROJECT_COUNT = Object.keys(PROJECTS).length;
+
+// Each project's session at the end, whose id the list shortens. Those of the
+// weeks before start differently.
 const SESSIONS: Record<string, string> = {
   "web-app": "3f0c6b1e-5d2a-4c8e-9b7f-2a1d4e6f8c90",
   "api-server": "8a1d2c3b-0f9e-4d7c-a6b5-4e3d2c1b0a99",
   "docs-site": "c41e7d92-7b36-4f0a-8e15-9d2b6a3c5f78",
   "data-pipeline": "5b9f02aa-e6c4-4d1b-b283-7f5e1a0d9c64",
+  "design-system": "e7a3519c-2c68-4b0d-9f41-6b8e0d3a7c25",
+  "load-tests": "19d4c8f6-a05b-4e72-8c3d-0f7a9b2e6d14",
 };
 
-const folderOf = (project: string): string => `/Users/you/src/${project}`;
+/** The id of a project's session in the week that began `weeks` ago. */
+function sessionOf(project: string, weeks: number): string {
+  const id = SESSIONS[project];
+  const start = (parseInt(id.slice(0, 8), 16) + weeks * 0x1f3a5c71) >>> 0;
+  return start.toString(16).padStart(8, "0") + id.slice(8);
+}
+
+const folderOf = (home: string, project: string): string =>
+  path.join(home, "src", project);
+
+/** The folder open in the window, which is one project's. */
+export const openFolder = (home: string): string => folderOf(home, "web-app");
 
 // USD per million of each kind of token, for the cost Claude Code reports.
 const CLAUDE_RATES: Record<string, number[]> = {
@@ -64,10 +117,11 @@ const CLAUDE_RATES: Record<string, number[]> = {
   "claude-haiku-5-5": [1, 5, 0.1, 2],
 };
 
-// The record that has the extension price the one project on another provider.
-const PROVIDER_RECORD = {
+/** The record that has the extension price the one project on another
+ *  provider. */
+const providerRecord = (home: string) => ({
   apiVersion: 1,
-  projectDirs: [folderOf("docs-site")],
+  projectDirs: [folderOf(home, "docs-site")],
   endpoint: "https://api.z.ai/api/anthropic",
   models: [
     {
@@ -75,23 +129,27 @@ const PROVIDER_RECORD = {
       rate: { input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 1.4 },
     },
   ],
-};
+});
 
 /** Put in a home directory what the extension reads there besides its own
- *  history: that record, and a transcript for each session, which is where the
- *  Workspace column comes from. */
+ *  history: that record, and a transcript for each session, which is where its
+ *  workspace is read from. */
 export function writeHome(home: string): void {
   const write = (file: string, content: unknown): void => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${JSON.stringify(content)}\n`);
   };
-  write(path.join(home, ".claude-code-byok", "sample.json"), PROVIDER_RECORD);
-  for (const [project, id] of Object.entries(SESSIONS)) {
-    const cwd = folderOf(project);
+  write(
+    path.join(home, ".claude-code-byok", "sample.json"),
+    providerRecord(home),
+  );
+  for (const project of Object.keys(PROJECTS)) {
+    const cwd = folderOf(home, project);
     const folder = cwd.replace(/[^a-zA-Z0-9]/g, "-");
-    write(path.join(home, ".claude", "projects", folder, `${id}.jsonl`), {
-      cwd,
-    });
+    for (let weeks = 0; weeks <= YEAR_DAYS / 7; weeks++) {
+      const file = `${sessionOf(project, weeks)}.jsonl`;
+      write(path.join(home, ".claude", "projects", folder, file), { cwd });
+    }
   }
 }
 
@@ -104,16 +162,18 @@ interface Request {
 /** Every request of the history, oldest first. Local times are read in the
  *  process's own zone, which the caller has set to {@link ZONE}. */
 export function sampleRequests(): Request[] {
-  const requests = [...earlierRequests(), ...LISTED.flatMap(requestsOf)];
+  const requests = [...earlier(), ...LATEST].flatMap(requestsOf);
   return requests.sort((a, b) => a.atMs - b.atMs);
 }
 
 /** An interaction's requests, a second apart, its tokens and its time shared
  *  out evenly among them. */
-function requestsOf(listed: string[]): Request[] {
-  const [end, project, model, effort, ...figures] = listed;
+function requestsOf(interaction: string[]): Request[] {
+  const [end, project, model, effort, ...figures] = interaction;
   const [count, ...totals] = figures.map(Number);
   const rates = CLAUDE_RATES[model];
+  const endMs = new Date(end).getTime();
+  const weeks = Math.floor((NOW - endMs) / (7 * DAY_MS));
   return Array.from({ length: count }, (_, i) => {
     const [input, output, cacheRead, cacheWrite, ms] = totals.map(
       (total) =>
@@ -121,10 +181,10 @@ function requestsOf(listed: string[]): Request[] {
     );
     const tokens = [input, output, cacheRead, cacheWrite];
     return {
-      atMs: new Date(end).getTime() - (count - 1 - i) * 1000,
+      atMs: endMs - (count - 1 - i) * 1000,
       attrs: {
         "prompt.id": end,
-        "session.id": SESSIONS[project],
+        "session.id": sessionOf(project, weeks),
         request_id: `${end} ${i}`,
         model,
         ...(effort === "-" ? {} : { effort }),
@@ -135,44 +195,60 @@ function requestsOf(listed: string[]): Request[] {
         duration_ms: ms,
         cost_usd:
           tokens.reduce((usd, n, k) => usd + n * (rates?.[k] ?? 0), 0) / 1e6,
-        ...route(rates !== undefined),
+        // Where Claude Code says it went: Anthropic's API or elsewhere.
+        "anthropic.provider": "firstParty",
+        "anthropic.custom_base_url": rates === undefined,
       },
     };
   });
 }
 
-/** The days before the listed interactions, as a request late each morning and
- *  one each evening. Having no tokens, they stay out of the Recent table. */
-function earlierRequests(): Request[] {
-  const before = new Date(LISTED[LISTED.length - 1][0]).setHours(0, 0, 0, 0);
-  const out: Request[] = [];
-  for (let day = DAYS_BACK; day > 0; day--) {
-    const date = new Date(NOW - day * DAY_MS);
-    const usd = DAILY_USD[date.getDay()];
-    for (const [hour, share] of [
-      [11, 1 - EVENING_SHARE],
-      [19, EVENING_SHARE],
-    ]) {
-      const atMs = date.setHours(hour, 0, 0, 0);
-      if (atMs >= before) continue;
-      out.push({
-        atMs,
-        attrs: {
-          "prompt.id": String(atMs),
-          model: "claude-opus-5-6",
-          cost_usd: usd * share,
-          ...route(true),
-        },
-      });
+/** The interactions of the year before the latest ones, each as those are given.
+ *  They follow from fixed numbers, so that every drawing has the same. */
+function earlier(): string[][] {
+  let state = 11;
+  /** The next of a fixed run of numbers from 0 up to `below`. */
+  const next = (below: number): number => {
+    state = (state * 1_103_515_245 + 12_345) % 2 ** 31;
+    return (state / 2 ** 31) * below;
+  };
+  const latestDay = new Date(LATEST[LATEST.length - 1][0]).setHours(0, 0, 0, 0);
+  const out: string[][] = [];
+  for (let ago = YEAR_DAYS; ago > 0; ago--) {
+    const day = new Date(NOW - ago * DAY_MS);
+    if (day.setHours(0, 0, 0, 0) >= latestDay) break;
+    if (ago <= WEEKS_OFF[0] && ago >= WEEKS_OFF[1]) continue;
+    const underway = Object.entries(PROJECTS).filter(
+      ([, { days }]) => ago <= days[0] && ago >= days[1],
+    );
+    const shares = underway.flatMap(([name, { share }]) =>
+      Array<string>(share).fill(name),
+    );
+    for (let left = Math.floor(next(MOST[day.getDay()])); left > 0; left--) {
+      const project = shares[Math.floor(next(shares.length))];
+      const { model, effort } = PROJECTS[project];
+      // Seconds into the day, from 9 in the morning to 9 in the evening.
+      day.setHours(9, 0, Math.floor(next(12 * 60 * 60)));
+      const requests = 1 + Math.floor(next(24));
+      const output = requests * (300 + Math.floor(next(600)));
+      const context = 30_000 + Math.floor(next(90_000));
+      const figures = [
+        requests,
+        requests * 2,
+        output,
+        requests * context,
+        20_000 + requests * 1_500,
+        Math.floor(output * (12 + next(4))),
+      ];
+      out.push([
+        day.toISOString(),
+        project,
+        model,
+        effort,
+        ...figures.map(String),
+      ]);
+      day.setHours(0, 0, 0, 0);
     }
   }
   return out;
-}
-
-/** Where Claude Code says a request went: Anthropic's API or elsewhere. */
-function route(anthropic: boolean): Attrs {
-  return {
-    "anthropic.provider": "firstParty",
-    "anthropic.custom_base_url": !anthropic,
-  };
 }

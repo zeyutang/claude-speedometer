@@ -4,7 +4,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { NOW, ZONE, sampleRequests, writeHome } from "./sample";
+import { NOW, ZONE, openFolder, sampleRequests, writeHome } from "./sample";
 import { DrawnItem, DrawnTab, installVscodeStub } from "./vscodeStub";
 
 export interface Displays {
@@ -30,13 +30,18 @@ export async function drawDisplays(): Promise<Displays> {
   });
   try {
     writeHome(home);
-    return await draw();
+    return await draw(home);
   } finally {
     setEnv(env);
     Date.now = clock;
     fs.rmSync(home, { recursive: true, force: true });
   }
 }
+
+// The interactions that the shared state keeps here, fewer than it does in use,
+// so that most of the sample's year is in its months' files, as most of a longer
+// history is.
+const KEPT_TURNS = 100;
 
 type Env = Record<string, string | undefined>;
 
@@ -52,8 +57,8 @@ function setEnv(vars: Env): Env {
   return before;
 }
 
-async function draw(): Promise<Displays> {
-  const drawn = installVscodeStub();
+async function draw(home: string): Promise<Displays> {
+  const drawn = installVscodeStub([openFolder(home)]);
   // Loaded only now, since some take the home directory as they load.
   const { StatusBarAlignment, Uri } =
     require("vscode") as typeof import("vscode");
@@ -61,6 +66,8 @@ async function draw(): Promise<Displays> {
     require("../aggregator") as typeof import("../aggregator");
   const { BillingService } =
     require("../billing") as typeof import("../billing");
+  const { appendToMonth } =
+    require("../history") as typeof import("../history");
   const { StatsPanel } = require("../panel") as typeof import("../panel");
   const { SpeedStatusBar } =
     require("../statusBar") as typeof import("../statusBar");
@@ -76,16 +83,24 @@ async function draw(): Promise<Displays> {
   try {
     const store = new SpeedStore();
     const billing = run(new BillingService("zeyutang.claude-speedometer"));
-    const aggregator = run(new Aggregator(billing, undefined, undefined, 0));
+    const aggregator = run(
+      new Aggregator(billing, undefined, undefined, 0, KEPT_TURNS),
+    );
+    /** Publish the state as the leader does, with every interaction so far
+     *  complete. One completes once its session has been quiet for a while, here
+     *  none at all. */
+    const publish = async (): Promise<void> => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      store.write(aggregator.snapshot(appendToMonth));
+    };
+    let taken = 0;
     for (const { atMs, attrs } of sampleRequests()) {
       Date.now = () => atMs;
       aggregator.handleEvent("api_request", attrs, atMs);
+      if (++taken % 5_000 === 0) await publish();
     }
     Date.now = () => NOW;
-    // An interaction completes once its session has been quiet for a while,
-    // here none at all.
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    store.write(aggregator.snapshot());
+    await publish();
 
     const statusBar = run(
       new SpeedStatusBar(store, billing, StatusBarAlignment.Left, 0),

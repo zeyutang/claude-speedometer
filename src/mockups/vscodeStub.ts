@@ -12,10 +12,13 @@ export interface DrawnItem {
   backgroundColor?: { id: string };
 }
 
-/** A webview tab, as the extension leaves it. */
+/** A webview tab, as the extension leaves it, with what it has sent the tab's
+ *  page since, and a way to send it a message as the page does. */
 export interface DrawnTab {
   title: string;
   webview: { html: string };
+  posted: { type: string; html: string }[];
+  send(message: unknown): void;
 }
 
 /** What the extension has drawn so far. */
@@ -24,9 +27,9 @@ export interface Drawn {
   tabs: DrawnTab[];
 }
 
-/** Have every `require("vscode")` from here on answer with the stand-in, and
- *  return what gets drawn through it. */
-export function installVscodeStub(): Drawn {
+/** Have every `require("vscode")` from here on answer with the stand-in, which
+ *  has the folders at `folders` open, and return what gets drawn through it. */
+export function installVscodeStub(folders: readonly string[] = []): Drawn {
   const drawn: Drawn = { items: [], tabs: [] };
   const dispose = (): void => {};
   const listen = () => ({ dispose });
@@ -50,6 +53,9 @@ export function installVscodeStub(): Drawn {
     Uri: { file: (fsPath: string) => ({ fsPath }), joinPath: () => ({}) },
     extensions: { all: [], onDidChange: listen },
     workspace: {
+      workspaceFolders: folders.map((fsPath) => ({
+        uri: { scheme: "file", fsPath },
+      })),
       // Every setting is at the default its reader gives.
       getConfiguration: () => ({ get: (_: string, value: unknown) => value }),
       onDidChangeConfiguration: listen,
@@ -62,14 +68,27 @@ export function installVscodeStub(): Drawn {
         return item;
       },
       createWebviewPanel: (_: string, title: string) => {
-        const webview = {
-          html: "",
-          onDidReceiveMessage: listen,
-          postMessage: () => Promise.resolve(true),
+        const tab: DrawnTab = {
+          title,
+          webview: { html: "" },
+          posted: [],
+          send: dispose,
         };
-        const tab = { title, webview, onDidDispose: listen, dispose };
         drawn.tabs.push(tab);
-        return tab;
+        return Object.assign(tab, {
+          webview: Object.assign(tab.webview, {
+            onDidReceiveMessage: (listener: DrawnTab["send"]) => {
+              tab.send = listener;
+              return { dispose };
+            },
+            postMessage: (message: DrawnTab["posted"][number]) => {
+              tab.posted.push(message);
+              return Promise.resolve(true);
+            },
+          }),
+          onDidDispose: listen,
+          dispose,
+        });
       },
     },
   };

@@ -10,7 +10,7 @@ import * as path from "path";
 import { fmtCostWindow } from "../format";
 import { installVscodeStub } from "../mockups/vscodeStub";
 import { BillingSource, parseProviders } from "../pricing";
-import { CostWindows, Snapshot, Turn } from "../types";
+import { CostWindows, Snapshot, Turn, selectRecent } from "../types";
 
 // Every machine's files are under a home directory fixed when these modules
 // load, so they load only once it is a scratch one.
@@ -116,10 +116,11 @@ function totals(store = new SpeedStore()): { local: string[]; utc: string[] } {
     utc: shown(store.getCostWindows(nowMs, "utc")),
   };
 }
+const interactions = (store: SpeedStore) => selectRecent(store.getTurns(0), 10);
 const listed = (store: SpeedStore): string[] =>
-  store
-    .getRecent(10)
-    .map((t) => (t.machine ? `${t.promptId} on ${t.machine}` : t.promptId));
+  interactions(store).map((t) =>
+    t.machine ? `${t.promptId} on ${t.machine}` : t.promptId,
+  );
 
 test("totals add up every machine, and carry a mark that any one's part does", () => {
   write(
@@ -198,7 +199,7 @@ test("a machine set up from another's backup shares only what came before", () =
   ]);
   // The one in both is listed as it ended last, which is on the old one.
   assert.deepEqual(listed(store), ["d", "c on old", "b on old", "a"]);
-  assert.equal(store.getRecent(10)[2].requests, 2);
+  assert.equal(interactions(store)[2].requests, 2);
 });
 
 test("usage no longer listed counts once by its quarter hour, or by its day", () => {
@@ -366,7 +367,7 @@ test("the tab shows the other machines before this one has an interaction", () =
     html,
     /This machine: \$0\.00\nold-laptop: \$2\.00">\$2\.00<\/td>/,
   );
-  assert.equal(html.match(/<tr data-key=/g)?.length, 1);
+  assert.equal(html.match(/<tr data-key="a%00/g)?.length, 1);
 });
 
 test("the tab says whose usage is counted, how far it goes, and each one's part", () => {

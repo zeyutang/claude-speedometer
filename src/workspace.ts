@@ -19,9 +19,13 @@ const FOLDER_NAME_MAX = 200;
 const cache = new Map<string, { promptId: string; workspace: string }>();
 
 /** True when `dir` is `parent` or sits inside it. Compared segment-wise rather
- *  than with `startsWith`, so `/a/bc` does not read as being inside `/a/b`. */
+ *  than with `startsWith`, so `/a/bc` does not read as being inside `/a/b`. A
+ *  path that is not absolute here, as a Windows one of another machine's is not
+ *  on macOS, is inside nothing, rather than taken from where this process
+ *  runs. */
 export function isWithinDir(dir: string, parent: string): boolean {
   if (dir === parent) return true;
+  if (!path.isAbsolute(dir)) return false;
   const rel = path.relative(parent, dir);
   return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
 }

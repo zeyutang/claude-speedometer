@@ -16,7 +16,7 @@ The pictures show sample data.
 
 <img src="tooltip.png" alt="The overlay above the speedometer, with the latest interaction's speed, model, tokens, timing, and cost" width="440">
 
-![The stats tab, with the latest speed, cost totals, and a table of recent interactions](panel.png)
+![The stats tab, with the latest speed, cost totals, a heat map of the past year, each workspace's costs, and the interactions of one](panel.png)
 
 ## Setup
 
@@ -54,9 +54,13 @@ If you already export Claude Code's telemetry to a collector of your own, these 
   Hover it for the breakdown, which a wide enough tab also shows in columns.
 - **Session** is the start of the session's id.
   The full id, which `claude --resume` takes, is the file name of its transcript under `~/.claude/projects/`.
+- **Activity** shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
+  The shades compare your days with each other, and hovering one shows its count and cost.
+- **Workspaces** are the folders your sessions run in, each with its costs.
+  The one open in the window comes first with its interactions listed below, and clicking another lists that one's.
 
-The stats cover every Claude Code session on your machine, not just the current workspace, and can [count your other machines](#counting-other-machines) too.
-The table shortens what it shows, so hover a cell for its full value.
+The stats cover every Claude Code session on your machine, and can [count your other machines](#counting-other-machines) too.
+The tables shorten what they show, so hover a cell for its full value.
 
 ## Reading the Costs
 
@@ -90,7 +94,9 @@ That is 30 days, unless `cleanupPeriodDays` says otherwise in `~/.claude/setting
 - **You are asked before a shorter period deletes anything.**
   This includes the setting having been removed.
   **Keep** goes on with the longer period, and **Delete** applies the shorter one.
-- **The stats tab lists the latest 200 interactions.**
+- **The stats tab goes back up to a year.**
+  To fill all of it, set `cleanupPeriodDays` to 365 or more, which keeps Claude Code's transcripts for as long too.
+- **Older interactions are in files you can read.**
   Those beyond the latest 1,000 are in `~/.claude-speedometer/history/`, in a file of JSON lines for each month.
 
 ## Counting Other Machines
@@ -103,8 +109,9 @@ To count another machine's usage with this one's, put a copy of its `~/.claude-s
   studio/                               # a copy of the studio's
 ```
 
-Its usage is then in the cost totals and in the table of interactions, and the stats tab says up to when.
+Its usage is then in the cost totals, the heat map, and the workspaces, and the stats tab says up to when.
 Hover a total to see each machine's part of it, and a workspace to see which machine it is on.
+A folder with the same path on both machines is one workspace.
 
 - **Keep the copies up to date.**
   The extension only reads them, so a machine is counted up to its last copy.
@@ -136,7 +143,7 @@ Until you set the provider's rates, the interaction reads as `unpriced`, and so 
    ```
 
 1. Look at the stats tab again.
-   Interactions it already lists are now priced too.
+   The latest 1,000 interactions are now priced too, while older ones stay as they were.
 
 A few things to get right:
 

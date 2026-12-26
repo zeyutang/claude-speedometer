@@ -180,6 +180,13 @@ export function turnKey(
   return kind ? `${key}\u0000${kind}` : key;
 }
 
+/** Identity of one row across the state and the months' files. A turn that goes
+ *  on once it has left for its month's file opens another row under the same
+ *  {@link turnKey}, so its start tells the two apart. */
+export function rowKey(t: Turn): string {
+  return `${turnKey(t)} ${t.startMs}`;
+}
+
 /** Read a single OTLP AnyValue into a JS primitive. */
 export function readAnyValue(v: unknown): string | number | boolean | undefined {
   if (v == null || typeof v !== "object") return undefined;
@@ -327,18 +334,24 @@ function utcSlotKey(ms: number): string {
   return `${h}:${m}`;
 }
 
+/** Whether a turn's cost leaves any total it is in a lower bound: it has none,
+ *  and used tokens. One that used none costs nothing under any rate. */
+export function isUnpriced(t: Turn, cost: PricedCost): boolean {
+  if (cost.state !== "unpriced") return false;
+  const tokens =
+    t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheCreationTokens;
+  return tokens > 0;
+}
+
 /** Count a turn in the split of the UTC day it ended on, at its cost, or as
- *  unpriced where it has none. A turn that consumed no tokens costs nothing
- *  under any rate, so it is no reason to call a total a lower bound. */
+ *  unpriced where it has none. */
 export function addToSplit(
   splits: Map<string, DaySplit>,
   t: Turn,
   cost: PricedCost
 ): void {
   const priced = cost.state !== "unpriced";
-  const tokens =
-    t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheCreationTokens;
-  if (priced ? !cost.usd : tokens <= 0) return;
+  if (priced ? !cost.usd : !isUnpriced(t, cost)) return;
   const key = utcDayKey(t.lastMs);
   let split = splits.get(key);
   if (!split) {
@@ -387,16 +400,19 @@ export function subtractSplit(whole: DaySplit, part: DaySplit): DaySplit {
   return { usd, unpriced };
 }
 
+/** What the leader that wrote a turn counted it at: the figure Claude Code gave,
+ *  or the one it was last priced at locally. */
+export function bankedCost(t: Turn): PricedCost {
+  const cost = priceTurn(t, NO_PRICES);
+  if (cost.state === "remembered") cost.usd = t.lastPricedUsd ?? cost.usd;
+  return cost;
+}
+
 /** The splits that a snapshot's turns give the days they ended on, each turn at
- *  what the leader that wrote the snapshot counted it at: the figure Claude
- *  Code gave, or the one it was last priced at locally. */
+ *  what the leader that wrote the snapshot counted it at. */
 export function bankedSplits(turns: readonly Turn[]): Map<string, DaySplit> {
   const splits = new Map<string, DaySplit>();
-  for (const t of turns) {
-    const cost = priceTurn(t, NO_PRICES);
-    if (cost.state === "remembered") cost.usd = t.lastPricedUsd ?? cost.usd;
-    addToSplit(splits, t, cost);
-  }
+  for (const t of turns) addToSplit(splits, t, bankedCost(t));
   return splits;
 }
 
@@ -450,15 +466,14 @@ export type CostLedger = Pick<
   "dailyCost" | "unpricedDays" | "daySplits"
 >;
 
-/** Sum the cost ledger into Today / This Week (Sunday-start) / This Month /
- *  Last Month, with days starting at midnight UTC or at local midnight. Last
- *  Month is the only closed window: bounded above by the first of this month,
- *  it stops growing once the month turns. */
-export function costWindows(
-  ledger: CostLedger | undefined,
+/** From when up to when each window counts: Today / This Week (Sunday-start) /
+ *  This Month / Last Month, with days starting at midnight UTC or at local
+ *  midnight. Last Month is the only closed one: bounded above by the first of
+ *  this month, it stops growing once the month turns. */
+export function windowBounds(
   nowMs: number,
   zone: "utc" | "local"
-): CostWindows {
+): Record<keyof CostWindows, [number, number]> {
   const now = new Date(nowMs);
   const [y, m, day, dow] =
     zone === "utc"
@@ -477,10 +492,25 @@ export function costWindows(
       : new Date(y, month, date).getTime();
   const monthMs = startOf(m, 1);
   return {
-    today: costBetween(ledger, startOf(m, day), Infinity),
-    week: costBetween(ledger, startOf(m, day - dow), Infinity),
-    month: costBetween(ledger, monthMs, Infinity),
-    lastMonth: costBetween(ledger, startOf(m - 1, 1), monthMs),
+    today: [startOf(m, day), Infinity],
+    week: [startOf(m, day - dow), Infinity],
+    month: [monthMs, Infinity],
+    lastMonth: [startOf(m - 1, 1), monthMs],
+  };
+}
+
+/** Sum the cost ledger into each window (see {@link windowBounds}). */
+export function costWindows(
+  ledger: CostLedger | undefined,
+  nowMs: number,
+  zone: "utc" | "local"
+): CostWindows {
+  const { today, week, month, lastMonth } = windowBounds(nowMs, zone);
+  return {
+    today: costBetween(ledger, ...today),
+    week: costBetween(ledger, ...week),
+    month: costBetween(ledger, ...month),
+    lastMonth: costBetween(ledger, ...lastMonth),
   };
 }
 
@@ -540,12 +570,17 @@ export function selectLatest(
   );
 }
 
-/** Most recent turns that produced output, newest first, with every row of auto
- *  mode checks among them: a check that produced none still ran, and its cost
- *  is in the totals. */
+/** Whether a turn is listed and counted as an interaction: it produced output,
+ *  or it is a row of auto mode checks, which ran even where they produced
+ *  none. The cost of any other is still in the totals. */
+export function isListed(t: Turn): boolean {
+  return t.outputTokens > 0 || t.autoModeChecks !== undefined;
+}
+
+/** The most recent interactions, newest first. */
 export function selectRecent<T extends Turn>(turns: T[], limit: number): T[] {
   return turns
-    .filter((t) => t.outputTokens > 0 || t.autoModeChecks !== undefined)
+    .filter(isListed)
     .sort((a, b) => b.lastMs - a.lastMs)
     .slice(0, limit);
 }
@@ -591,18 +626,13 @@ export interface TurnView {
   lastMs: number; // wall-clock ms of the most recent event (for absolute time)
 }
 
-// Shared rather than built per call: a price table is only ever read, and this
-// is the default on a function the recent-interactions list calls per row.
+// Shared rather than built per call: a price table is only ever read, and
+// pricing without rates is done for every turn in the totals of a workspace.
 const NO_PRICES: PriceTable = emptyPriceTable();
 
-/** `prices` is what turns a row Claude Code could not price into a figure. Omit
- *  it when only the non-cost fields are read, and every such row reads as
- *  unpriced. */
-export function viewOf(
-  t: Turn,
-  nowMs: number,
-  prices: PriceTable = NO_PRICES
-): TurnView {
+/** `prices` is what turns a row Claude Code could not price into a figure.
+ *  Without it, such a row shows what it was last counted at. */
+export function viewOf(t: Turn, nowMs: number, prices?: PriceTable): TurnView {
   const totalSec = t.totalDurationMs / 1000;
   return {
     outputTokens: t.outputTokens,
@@ -619,7 +649,7 @@ export function viewOf(
     totalMs: t.totalDurationMs,
     requests: t.requests,
     totalTokPerSec: totalSec > 0 ? t.outputTokens / totalSec : 0,
-    cost: priceTurn(t, prices),
+    cost: prices ? priceTurn(t, prices) : bankedCost(t),
     endpoint: t.endpoint,
     costBasis: t.costBasis,
     webSearches: t.webSearch?.searches,
