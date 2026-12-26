@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The stats tab now has an Activity heat map, which shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
-  Hovering a day shows its count and cost.
+  Darker means more, and hovering a day shows its count and cost.
 - The stats tab now goes by workspace, with a table of what each one cost today, this week, this month, last month, and over the past year.
   Below it are the interactions of the workspace open in the window, or of another that you click.
   They replace the Recent interactions table, which mixed all workspaces.

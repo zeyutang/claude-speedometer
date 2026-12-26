@@ -55,7 +55,7 @@ If you already export Claude Code's telemetry to a collector of your own, these 
 - **Session** is the start of the session's id.
   The full id, which `claude --resume` takes, is the file name of its transcript under `~/.claude/projects/`.
 - **Activity** shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
-  The shades compare your days with each other, and hovering one shows its count and cost.
+  Darker means more, compared with your other days, and hovering a day shows its count and cost.
 - **Workspaces** are the folders your sessions run in, each with its costs.
   The one open in the window comes first with its interactions listed below, and clicking another lists that one's.
 

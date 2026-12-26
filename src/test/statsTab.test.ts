@@ -359,15 +359,21 @@ function kinds(map: string, count: number): string {
     .join(" ");
 }
 
-test("a quarter of the busy days takes each shade, the busiest the strongest", () => {
+test("each shade takes its share of the busy days, and days alike the lighter", () => {
   const shades = (counts: number[]) => kinds(mapOf(counts), counts.length);
   assert.equal(
     shades([1, 2, 3, 4, 0, 5, 6, 7, 80]),
     "s1 s1 s2 s2 s0 s3 s3 s4 s4",
   );
-  assert.equal(shades([0, 3, 0]), "s0 s4 s0");
-  assert.equal(shades([5, 5, 5, 5, 5]), "s4 s4 s4 s4 s4");
-  assert.equal(shades([1, 9]), "s2 s4");
+  assert.equal(shades([0, 3, 0]), "s0 s1 s0");
+  assert.equal(shades([5, 5, 5, 5, 5]), "s1 s1 s1 s1 s1");
+  // However many are alike, the next count takes the next shade.
+  assert.equal(shades([1, 9]), "s1 s2");
+  assert.equal(shades([1, 1, 1, 1, 1, 2, 2, 3]), "s1 s1 s1 s1 s1 s2 s2 s3");
+  assert.equal(
+    shades([1, 1, 1, 1, 1, 1, 2, 2, 3, 4, 9]),
+    "s1 s1 s1 s1 s1 s1 s2 s2 s3 s3 s4",
+  );
   assert.equal(shades([0]), "s0");
 });
 
@@ -377,9 +383,10 @@ test("the heat map says what each day had, what the shades mean, and since when"
   assert.match(map, /"No interactions on record for Mon, Dec 21, 2026"/);
   assert.match(map, /"1,234 interactions on Tue, Dec 22, 2026\n\$308\.50"/);
   assert.match(map, /1,235 interactions since Dec 20, 2026</);
-  assert.match(map, /class="s2" data-tip="1 to 1,233 interactions"/);
-  assert.match(map, /class="s4" data-tip="1,234 or more interactions"/);
-  assert.match(map, /<i class="s1"><\/i>/);
+  assert.match(map, /<i class="s1" data-tip="1 interaction"/);
+  assert.match(map, /<i class="s2" data-tip="2 to 1,234 interactions"/);
+  assert.match(map, /<i class="s3" data-tip="1,235 or more interactions"/);
+  assert.match(map, /<i class="s4"><\/i>/);
   assert.doesNotMatch(map, /Cost only/);
 
   assert.match(mapOf([]), />No interactions in the past year</);
@@ -394,13 +401,13 @@ test("the heat map says what each day had, what the shades mean, and since when"
 test("days from before the history kept say that it is by Claude Code's setting", () => {
   const month = { days: 30, fromMs: Date.UTC(2026, 11, 20) };
   const map = mapOf([0, 4, 0, 0], false, month);
-  assert.equal(kinds(map, 4), "past s4 s0 s0");
+  assert.equal(kinds(map, 4), "past s1 s0 s0");
   assert.match(
     map,
     /"Sat, Dec 19, 2026\nOlder than the 30 days that history is kept for, per Claude Code's cleanupPeriodDays setting\."/,
   );
   // One with an interaction, as the one displayed can be, is shown for it.
-  assert.equal(kinds(mapOf([2, 0, 0, 0], false, month), 4), "s4 s0 s0 s0");
+  assert.equal(kinds(mapOf([2, 0, 0, 0], false, month), 4), "s1 s0 s0 s0");
   assert.doesNotMatch(map, /unlimited|undefined/);
 });
 

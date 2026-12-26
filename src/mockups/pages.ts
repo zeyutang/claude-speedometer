@@ -21,7 +21,6 @@ const THEME: Record<string, string> = {
   "--vscode-panel-border": "#2a2b2c",
   "--vscode-textLink-foreground": "#48a0c7",
   "--vscode-textCodeBlock-background": "#242526",
-  "--vscode-charts-green": "#86cf86",
   "--vscode-focusBorder": "rgba(57, 148, 188, 0.7)",
   "--vscode-list-hoverBackground": "rgba(255, 255, 255, 0.08)",
   "--vscode-list-inactiveSelectionBackground": "#2c2d2e",

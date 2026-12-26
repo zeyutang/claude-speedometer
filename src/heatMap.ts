@@ -27,7 +27,7 @@ export function heatMap(
   days: readonly ActivityDay[],
   kept: KeptHistory | undefined,
 ): string {
-  const shades = shadeStarts(days);
+  const ends = shadeEnds(days);
   // Built for each drawing, since a formatter keeps the time zone it was built
   // in, and only once for all days, building one being slow.
   const date = new Intl.DateTimeFormat("en-US", {
@@ -38,7 +38,7 @@ export function heatMap(
   });
   const cell = (day: ActivityDay): string => {
     const on = date.format(day.startMs);
-    const shade = shades.filter((least) => day.count >= least).length;
+    const shade = shadeOf(day, ends);
     if (shade > 0) return square(`s${shade}`, describeDay(day, on));
     if (day.incomplete) return square("cost-only", describeDay(day, on));
     if (!kept || day.startMs >= kept.fromMs) {
@@ -62,7 +62,7 @@ export function heatMap(
             <tbody>${rows.join("")}</tbody>
           </table>
         </div>
-        <p class="muted heat-foot"><span>${total(days)}</span>${costOnly}${legend(shades)}</p>`;
+        <p class="muted heat-foot"><span>${total(days)}</span>${costOnly}${legend(ends)}</p>`;
 }
 
 /** What is said of a cost whose interactions are gone. */
@@ -79,14 +79,27 @@ function square(kind: string, hover: string): string {
   return `<td class="${kind}" data-tip="${text}" aria-label="${text}"></td>`;
 }
 
-/** The least count of each shade, from the lightest. A quarter of the days with
- *  any interactions take each, so that the shades spread over the days however
- *  busy they are, and the busiest has the strongest. */
-function shadeStarts(days: readonly ActivityDay[]): number[] {
-  const counts = days.map((day) => day.count).filter((count) => count > 0);
-  counts.sort((a, b) => a - b);
-  if (counts.length === 0) return [];
-  return [0, 1, 2, 3].map((i) => counts[Math.floor((i * counts.length) / 4)]);
+/** The most that each shade has, from the first, but for the last one, which has
+ *  the rest. Each takes its even share of the squares with interactions that the
+ *  lighter ones leave, which is a quarter of them all where no two are alike.
+ *  Those with the same count go to the lighter one, so that days of one
+ *  interaction each do not look busy for being alike, nor one of two for being
+ *  the exception. */
+function shadeEnds(days: readonly ActivityDay[]): number[] {
+  let left = days.map((day) => day.count).filter((count) => count > 0);
+  left.sort((a, b) => a - b);
+  const ends: number[] = [];
+  for (let shades = 4; shades > 1 && left.length > 0; shades--) {
+    const most = left[Math.ceil(left.length / shades) - 1];
+    ends.push(most);
+    left = left.filter((count) => count > most);
+  }
+  return ends;
+}
+
+/** Which shade a square has, from 1, or 0 for one without interactions. */
+function shadeOf({ count }: ActivityDay, ends: readonly number[]): number {
+  return count === 0 ? 0 : 1 + ends.filter((most) => count > most).length;
 }
 
 /** Hover text for a day that had interactions, or of which only the cost is
@@ -144,32 +157,35 @@ function monthLabels(days: readonly ActivityDay[]): string {
 }
 
 /** What the shades stand for, each with its counts on hover. */
-function legend(shades: number[]): string {
+function legend(ends: readonly number[]): string {
   const swatches = [1, 2, 3, 4].map((shade) => {
-    const least = shades[shade - 1];
-    const next = shades[shade];
-    // A shade that no day has gets no text, as where most days have the same
-    // count.
-    if (least === undefined || least === next)
-      return `<i class="s${shade}"></i>`;
+    // One darker than any count here calls for gets no text.
+    if (shade > ends.length + 1) return `<i class="s${shade}"></i>`;
+    const least = shade === 1 ? 1 : ends[shade - 2] + 1;
+    const most = ends[shade - 1];
     const range =
-      next === undefined
+      most === undefined
         ? `${fmtInt(least)} or more interactions`
-        : least === next - 1
+        : least === most
           ? interactions(least)
-          : `${fmtInt(least)} to ${fmtInt(next - 1)} interactions`;
+          : `${fmtInt(least)} to ${fmtInt(most)} interactions`;
     return `<i class="s${shade}"${tip(range)}></i>`;
   });
   return `<span class="heat-key">Less <i class="s0"></i>${swatches.join("")} More</span>`;
 }
 
+// The shades from fewer interactions to more, from peach through Claude's own
+// orange, the second, to wine. They get darker with more in every theme, by at
+// least a tenth in OKLab lightness each, which tells them apart without their
+// hues too, and the last still stands out from an empty square in a dark one.
+const SHADES = ["#f6b294", "#d97757", "#c04444", "#8c2e4d"];
+
 // Zero is a neutral gray, so that it reads as nothing rather than as little, and
-// a day past the history that is kept a fainter one. The shades mix the theme's
-// green into the editor's background, evenly spaced in OKLab, which takes them
-// from dark to light in a dark theme and from light to dark in a light one. A
-// high contrast theme shows no gray that faint, so an outline stands for zero
-// there, and nothing for such a day.
+// a day past the history that is kept a fainter one. A high contrast theme shows
+// no gray that faint, so an outline stands for zero there, and nothing for such a
+// day.
 export const HEAT_MAP_CSS = `
+  :root { ${SHADES.map((color, i) => `--shade-${i + 1}: ${color};`).join(" ")} }
   /* Laid out from the right, whichever way the page reads, so that a tab too
      narrow for all the weeks shows the latest and scrolls to the others, the
      names of the rows staying in view. */
@@ -186,10 +202,7 @@ export const HEAT_MAP_CSS = `
   .heat-key i { width: ${SQUARE}px; height: ${SQUARE}px; border-radius: 2px; }
   .s0 { background-color: color-mix(in oklab, var(--vscode-foreground) 10%, var(--vscode-editor-background)); }
   .past { background-color: color-mix(in oklab, var(--vscode-foreground) 4%, var(--vscode-editor-background)); }
-  .s1 { background-color: color-mix(in oklab, var(--vscode-charts-green) 45%, var(--vscode-editor-background)); }
-  .s2 { background-color: color-mix(in oklab, var(--vscode-charts-green) 63%, var(--vscode-editor-background)); }
-  .s3 { background-color: color-mix(in oklab, var(--vscode-charts-green) 81%, var(--vscode-editor-background)); }
-  .s4 { background-color: var(--vscode-charts-green); }
-  .cost-only { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--vscode-charts-green) 63%, var(--vscode-editor-background)); }
+  ${SHADES.map((_, i) => `.s${i + 1} { background-color: var(--shade-${i + 1}); }`).join("\n  ")}
+  .cost-only { box-shadow: inset 0 0 0 1px var(--shade-2); }
   .vscode-high-contrast .s0 { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--vscode-contrastBorder) 50%, var(--vscode-editor-background)); }
 `;
