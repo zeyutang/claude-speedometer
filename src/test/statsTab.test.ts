@@ -309,7 +309,7 @@ test("an interaction from its month's file keeps the cost it was filed at", () =
   assert.match(rows[2], /No rate was configured for rated at llm\.example/);
   // Which is what the totals have it at.
   assert.match(body(tab), /\u2265 \$10\.00<\/td>\s*<\/tr>/);
-  assert.doesNotMatch(body(tab), /No longer kept/);
+  assert.doesNotMatch(body(tab), /Cost only/);
 });
 
 test("a workspace's name is only text, whatever is in it", () => {
@@ -380,14 +380,14 @@ test("the heat map says what each day had, what the shades mean, and since when"
   assert.match(map, /class="s2" data-tip="1 to 1,233 interactions"/);
   assert.match(map, /class="s4" data-tip="1,234 or more interactions"/);
   assert.match(map, /<i class="s1"><\/i>/);
-  assert.doesNotMatch(map, /No longer kept/);
+  assert.doesNotMatch(map, /Cost only/);
 
   assert.match(mapOf([]), />No interactions in the past year</);
   const year = mapOf(Array<number>(367).fill(2));
   assert.match(year, />734 interactions in the past year</);
   assert.match(
     mapOf([3], true),
-    /"3 interactions on Tue, Dec 22, 2026\n\$0\.75\nSome of its interactions are no longer kept\."/,
+    /"3 interactions on Tue, Dec 22, 2026\n\$0\.75\nSome of it is known by cost only\. Versions of the speedometer before 1\.9\.5/,
   );
 });
 
@@ -439,15 +439,19 @@ test("the tab says how long history is kept, and that Claude Code's setting says
   assert.equal(note(openTab(turns).tab), undefined);
 });
 
-test("days and costs whose interactions are no longer kept say so", () => {
+test("days and costs of which only the cost is left say which versions dropped them", () => {
   const dailyCost = { "2026-12-22": 1, "2026-11-30": 16 };
   const { tab } = openTab([turn("a", "/src/a", 1)], { dailyCost });
   assert.match(
     body(tab),
-    /<td class="gone" data-tip="Mon, Nov 30, 2026\n\$16\.00\nIts interactions are no longer kept\."/,
+    /<td class="cost-only" data-tip="Mon, Nov 30, 2026\n\$16\.00\nVersions of the speedometer before 1\.9\.5 dropped interactions after 7 days/,
   );
-  assert.match(body(tab), /<i class="gone"><\/i> No longer kept/);
+  assert.match(
+    body(tab),
+    /<i class="cost-only"><\/i> Cost only \(before 1\.9\.5\)/,
+  );
   const row = /<tr data-key="unplaced"[^]*?<\/tr>/.exec(body(tab))?.[0] ?? "";
+  assert.match(row, />Cost only \(before 1\.9\.5\)</);
   const costs = [...row.matchAll(/>(\$[^<]*)</g)].map(([, usd]) => usd);
   assert.deepEqual(costs, ["$0.00", "$0.00", "$0.00", "$16.00", "$16.00"]);
 });

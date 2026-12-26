@@ -10,7 +10,13 @@ import {
 } from "./activity";
 import { BillingService } from "./billing";
 import { cleanupPeriodDays, settingsPath } from "./claudeSettings";
-import { HEAT_MAP_CSS, HEAT_MAP_WIDTH, heatMap } from "./heatMap";
+import {
+  COST_ONLY,
+  COST_ONLY_REASON,
+  HEAT_MAP_CSS,
+  HEAT_MAP_WIDTH,
+  heatMap,
+} from "./heatMap";
 import { escapeHtml, tip } from "./html";
 import { addWindows } from "./machines";
 import { ListedTurn, MachineCosts, SpeedStore } from "./store";
@@ -518,7 +524,7 @@ function parentOf(workspace: string): string {
 /** The row of what the workspaces leave of the Cost section's totals. */
 function unplacedRow(costs: WorkspaceCosts): string {
   return `<tr data-key="unplaced" class="muted">
-          <td${tip(UNPLACED)}>No longer kept</td>
+          <td${tip(UNPLACED)}>${COST_ONLY}</td>
           <td></td>
           <td></td>
           ${costCells(costs)}
@@ -626,9 +632,9 @@ const UNKNOWN_WORKSPACE =
   "the folder a session runs in is read from.";
 
 const UNPLACED =
-  "Cost of interactions that are no longer kept, so that their workspaces are " +
-  "not known. Versions before 1.9.5 kept them for 7 days, and their days' " +
-  "totals for longer.";
+  "Cost of interactions that are not in the history, so that their workspaces " +
+  `are not known. ${COST_ONLY_REASON} Now it keeps them for as long as Claude ` +
+  "Code keeps its transcripts.";
 
 const APPROXIMATE_TITLE =
   "Approximate: this window starts or ends partway through a UTC day whose " +

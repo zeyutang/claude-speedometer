@@ -39,8 +39,8 @@ export function heatMap(
   const cell = (day: ActivityDay): string => {
     const on = date.format(day.startMs);
     const shade = shades.filter((least) => day.count >= least).length;
-    if (shade > 0) return square(`s${shade}`, describe(day, on));
-    if (day.incomplete) return square("gone", describe(day, on));
+    if (shade > 0) return square(`s${shade}`, describeDay(day, on));
+    if (day.incomplete) return square("cost-only", describeDay(day, on));
     if (!kept || day.startMs >= kept.fromMs) {
       return square("s0", `No interactions on record for ${on}`);
     }
@@ -53,14 +53,25 @@ export function heatMap(
     const cells = days.filter((_, i) => i % 7 === weekday).map(cell);
     return `<tr><th scope="row">${label}</th>${cells.join("")}</tr>`;
   });
+  const costOnly = days.some((day) => day.count === 0 && day.incomplete)
+    ? `<span class="heat-key"><i class="cost-only"></i> ${COST_ONLY}</span>`
+    : "";
   return `<div class="heat-scroll">
           <table class="heat" aria-label="Interactions by day">
             <thead><tr><td></td>${monthLabels(days)}</tr></thead>
             <tbody>${rows.join("")}</tbody>
           </table>
         </div>
-        <p class="muted heat-foot"><span>${total(days)}</span>${legend(days, shades)}</p>`;
+        <p class="muted heat-foot"><span>${total(days)}</span>${costOnly}${legend(shades)}</p>`;
 }
+
+/** What is said of a cost whose interactions are gone. */
+export const COST_ONLY = "Cost only (before 1.9.5)";
+
+/** Why it is so, which was not for any setting. */
+export const COST_ONLY_REASON =
+  "Versions of the speedometer before 1.9.5 dropped interactions after 7 days " +
+  "and kept only what they cost.";
 
 /** A square, named by its hover text, having none of its own to be read out. */
 function square(kind: string, hover: string): string {
@@ -78,20 +89,19 @@ function shadeStarts(days: readonly ActivityDay[]): number[] {
   return [0, 1, 2, 3].map((i) => counts[Math.floor((i * counts.length) / 4)]);
 }
 
+/** Hover text for a day that had interactions, or of which only the cost is
+ *  left. */
+function describeDay(day: ActivityDay, on: string): string {
+  if (!day.incomplete) return describe(day, on);
+  return day.count > 0
+    ? `${describe(day, on)}\nSome of it is known by cost only. ${COST_ONLY_REASON}`
+    : `${on}\n${fmtCostWindow(day.cost)}\n${COST_ONLY_REASON}`;
+}
+
 /** Hover text for a day: how many interactions it had, and what it cost. */
-function describe(day: ActivityDay, date: string): string {
-  const { count, cost, incomplete } = day;
-  const lines = [
-    count === 0 && incomplete ? date : `${interactions(count)} on ${date}`,
-  ];
+function describe({ count, cost }: ActivityDay, when: string): string {
+  const lines = [`${interactions(count)} on ${when}`];
   if (cost.usd > 0 || cost.lowerBound) lines.push(fmtCostWindow(cost));
-  if (incomplete) {
-    lines.push(
-      count === 0
-        ? "Its interactions are no longer kept."
-        : "Some of its interactions are no longer kept.",
-    );
-  }
   return lines.join("\n");
 }
 
@@ -134,7 +144,7 @@ function monthLabels(days: readonly ActivityDay[]): string {
 }
 
 /** What the shades stand for, each with its counts on hover. */
-function legend(days: readonly ActivityDay[], shades: number[]): string {
+function legend(shades: number[]): string {
   const swatches = [1, 2, 3, 4].map((shade) => {
     const least = shades[shade - 1];
     const next = shades[shade];
@@ -150,10 +160,7 @@ function legend(days: readonly ActivityDay[], shades: number[]): string {
           : `${fmtInt(least)} to ${fmtInt(next - 1)} interactions`;
     return `<i class="s${shade}"${tip(range)}></i>`;
   });
-  const gone = days.some((day) => day.count === 0 && day.incomplete)
-    ? `<span class="heat-key"><i class="gone"></i> No longer kept</span>`
-    : "";
-  return `${gone}<span class="heat-key">Less <i class="s0"></i>${swatches.join("")} More</span>`;
+  return `<span class="heat-key">Less <i class="s0"></i>${swatches.join("")} More</span>`;
 }
 
 // Zero is a neutral gray, so that it reads as nothing rather than as little, and
@@ -175,7 +182,7 @@ export const HEAT_MAP_CSS = `
   table.heat tbody td:hover { outline: 1px solid var(--vscode-foreground); outline-offset: -${GAP / 2}px; }
   .heat-foot { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 0; }
   .heat-foot > :first-child { flex: 1; white-space: nowrap; }
-  .heat-key { display: inline-flex; align-items: center; gap: ${GAP}px; }
+  .heat-key { display: inline-flex; align-items: center; gap: ${GAP}px; white-space: nowrap; }
   .heat-key i { width: ${SQUARE}px; height: ${SQUARE}px; border-radius: 2px; }
   .s0 { background-color: color-mix(in oklab, var(--vscode-foreground) 10%, var(--vscode-editor-background)); }
   .past { background-color: color-mix(in oklab, var(--vscode-foreground) 4%, var(--vscode-editor-background)); }
@@ -183,6 +190,6 @@ export const HEAT_MAP_CSS = `
   .s2 { background-color: color-mix(in oklab, var(--vscode-charts-green) 63%, var(--vscode-editor-background)); }
   .s3 { background-color: color-mix(in oklab, var(--vscode-charts-green) 81%, var(--vscode-editor-background)); }
   .s4 { background-color: var(--vscode-charts-green); }
-  .gone { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--vscode-charts-green) 63%, var(--vscode-editor-background)); }
+  .cost-only { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--vscode-charts-green) 63%, var(--vscode-editor-background)); }
   .vscode-high-contrast .s0 { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--vscode-contrastBorder) 50%, var(--vscode-editor-background)); }
 `;
