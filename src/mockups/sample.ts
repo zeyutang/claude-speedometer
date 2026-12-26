@@ -132,8 +132,9 @@ const providerRecord = (home: string) => ({
 });
 
 /** Put in a home directory what the extension reads there besides its own
- *  history: that record, and a transcript for each session, which is where its
- *  workspace is read from. */
+ *  history: that record, Claude Code's settings, by which a year of history is
+ *  kept, and a transcript for each session, which is where its workspace is read
+ *  from. */
 export function writeHome(home: string): void {
   const write = (file: string, content: unknown): void => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -143,6 +144,9 @@ export function writeHome(home: string): void {
     path.join(home, ".claude-code-byok", "sample.json"),
     providerRecord(home),
   );
+  write(path.join(home, ".claude", "settings.json"), {
+    cleanupPeriodDays: 365,
+  });
   for (const project of Object.keys(PROJECTS)) {
     const cwd = folderOf(home, project);
     const folder = cwd.replace(/[^a-zA-Z0-9]/g, "-");

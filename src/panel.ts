@@ -9,17 +9,20 @@ import {
   workspaceNames,
 } from "./activity";
 import { BillingService } from "./billing";
+import { cleanupPeriodDays, settingsPath } from "./claudeSettings";
 import { HEAT_MAP_CSS, HEAT_MAP_WIDTH, heatMap } from "./heatMap";
 import { escapeHtml, tip } from "./html";
 import { addWindows } from "./machines";
 import { ListedTurn, MachineCosts, SpeedStore } from "./store";
 import {
   fmtCostWindow,
+  fmtDays,
   fmtEndpoint,
   fmtInt,
   fmtIntCompact,
   fmtLocalZone,
   fmtModel,
+  fmtPath,
   fmtPricedCost,
   fmtTime,
   fmtTimestamp,
@@ -31,6 +34,7 @@ import {
   refreshLocalZone,
 } from "./format";
 import { PriceTable } from "./pricing";
+import { KeptHistory, keptHistory } from "./retention";
 import {
   CostWindow,
   CostWindows,
@@ -354,6 +358,8 @@ export class StatsPanel {
       addWindows(cost.local.map((part) => part.windows)),
       now,
     );
+    const { retention } = this.store.getSnapshot() ?? {};
+    const kept = keptHistory(retention, cleanupPeriodDays(), now);
     return `
 
       <hr />
@@ -364,8 +370,8 @@ export class StatsPanel {
         </div>
         <hr />
         <div class="activity">
-          <h3>Activity</h3>
-          ${heatMap(days)}
+          <div class="heading"><h3>Activity</h3>${kept ? keptNote(kept) : ""}</div>
+          ${heatMap(days, kept)}
         </div>
       </div>
 
@@ -374,9 +380,9 @@ export class StatsPanel {
       ${this.renderWorkspaces(arrange(workspaces), unplaced, now)}
       <p class="muted note">An interaction is one prompt's API calls to one
       model, so a helper call on another model, such as the Haiku call that
-      names a session, counts as its own. Activity and Workspaces count those of
-      every Claude Code session in the past year, whichever model or provider
-      they ran on, as far back as history is kept. A workspace is the folder a
+      names a session, counts as its own. Those of every Claude Code session in
+      the past year count here, whichever model or provider they ran on, for as
+      long as Claude Code keeps its transcripts. A workspace is the folder a
       session runs in. Input adds up the prompt each of an interaction's calls
       sent, cache reads and writes included, with the breakdown on hover, and in
       columns of its own once the tab is wide enough. Request Time adds up how
@@ -436,6 +442,22 @@ export class StatsPanel {
     }
     return next;
   }
+}
+
+/** How long history is kept, and that it is Claude Code's setting which says so,
+ *  with how to have it kept for longer on hover. */
+function keptNote({ days, setting }: KeptHistory): string {
+  const text =
+    setting === undefined
+      ? `History kept for ${fmtDays(days)}, per Claude Code's cleanupPeriodDays setting`
+      : `History kept for ${fmtDays(days)}, longer than Claude Code's cleanupPeriodDays setting of ${fmtInt(setting)}`;
+  const more =
+    `The speedometer has no limit of its own. It keeps its history for as long ` +
+    `as Claude Code keeps its transcripts, by whole months, and always keeps ` +
+    `this month and last month. That is 30 days unless cleanupPeriodDays says ` +
+    `otherwise in ${fmtPath(settingsPath())}, where a higher number keeps both ` +
+    `for longer.`;
+  return `<span class="muted"${tip(more)}>${escapeHtml(text)}</span>`;
 }
 
 /** The workspaces in the order the table has them: those open in this window,
@@ -1093,6 +1115,10 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
     color: var(--vscode-descriptionForeground);
     margin: 0 0 8px 0;
   }
+  /* A heading with a word on what is below it at the end of its line. */
+  .heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 24px; margin-bottom: 8px; }
+  .heading h3 { margin: 0; }
+  .heading > span { line-height: 13px; }
   h3.of { margin-top: 16px; }
   h3.of span { text-transform: none; letter-spacing: normal; font-size: 12px; color: var(--vscode-foreground); }
   button {

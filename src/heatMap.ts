@@ -3,8 +3,9 @@
 // for each day, shaded by how many interactions ended on it.
 
 import { ActivityDay } from "./activity";
-import { fmtCostWindow, fmtInt } from "./format";
+import { fmtCostWindow, fmtDays, fmtInt } from "./format";
 import { escapeHtml, tip } from "./html";
+import { KeptHistory } from "./retention";
 
 // The sizes of the heat map, in px. A day takes its square and the gap around
 // it, all of which answers to the pointer, so that running across days does not
@@ -20,7 +21,12 @@ export const HEAT_MAP_WIDTH = LABEL_WIDTH + 53 * DAY;
 // Every other row is named, as many as there is room for.
 const ROW_LABELS = ["", "Mon", "", "Wed", "", "Fri", ""];
 
-export function heatMap(days: readonly ActivityDay[]): string {
+/** The past year by the day, with how many interactions it had. Days from before
+ *  the history that is `kept` say so. */
+export function heatMap(
+  days: readonly ActivityDay[],
+  kept: KeptHistory | undefined,
+): string {
   const shades = shadeStarts(days);
   // Built for each drawing, since a formatter keeps the time zone it was built
   // in, and only once for all days, building one being slow.
@@ -31,11 +37,17 @@ export function heatMap(days: readonly ActivityDay[]): string {
     year: "numeric",
   });
   const cell = (day: ActivityDay): string => {
-    const text = escapeHtml(describe(day, date.format(day.startMs)));
+    const on = date.format(day.startMs);
     const shade = shades.filter((least) => day.count >= least).length;
-    const kind = shade === 0 && day.incomplete ? "gone" : `s${shade}`;
-    // Named by its text, having none of its own to be read out.
-    return `<td class="${kind}" data-tip="${text}" aria-label="${text}"></td>`;
+    if (shade > 0) return square(`s${shade}`, describe(day, on));
+    if (day.incomplete) return square("gone", describe(day, on));
+    if (!kept || day.startMs >= kept.fromMs) {
+      return square("s0", `No interactions on record for ${on}`);
+    }
+    const past =
+      `Older than the ${fmtDays(kept.days)} that history is kept for, per ` +
+      `Claude Code's cleanupPeriodDays setting.`;
+    return square("past", `${on}\n${past}`);
   };
   const rows = ROW_LABELS.map((label, weekday) => {
     const cells = days.filter((_, i) => i % 7 === weekday).map(cell);
@@ -48,6 +60,12 @@ export function heatMap(days: readonly ActivityDay[]): string {
           </table>
         </div>
         <p class="muted heat-foot"><span>${total(days)}</span>${legend(days, shades)}</p>`;
+}
+
+/** A square, named by its hover text, having none of its own to be read out. */
+function square(kind: string, hover: string): string {
+  const text = escapeHtml(hover);
+  return `<td class="${kind}" data-tip="${text}" aria-label="${text}"></td>`;
 }
 
 /** The least count of each shade, from the lightest. A quarter of the days with
@@ -139,10 +157,11 @@ function legend(days: readonly ActivityDay[], shades: number[]): string {
 }
 
 // Zero is a neutral gray, so that it reads as nothing rather than as little, and
-// the shades mix the theme's green into the editor's background, evenly spaced
-// in OKLab, which takes them from dark to light in a dark theme and from light
-// to dark in a light one. A high contrast theme shows no gray that faint, so an
-// outline stands for zero there.
+// a day past the history that is kept a fainter one. The shades mix the theme's
+// green into the editor's background, evenly spaced in OKLab, which takes them
+// from dark to light in a dark theme and from light to dark in a light one. A
+// high contrast theme shows no gray that faint, so an outline stands for zero
+// there, and nothing for such a day.
 export const HEAT_MAP_CSS = `
   /* Laid out from the right, whichever way the page reads, so that a tab too
      narrow for all the weeks shows the latest and scrolls to the others, the
@@ -159,6 +178,7 @@ export const HEAT_MAP_CSS = `
   .heat-key { display: inline-flex; align-items: center; gap: ${GAP}px; }
   .heat-key i { width: ${SQUARE}px; height: ${SQUARE}px; border-radius: 2px; }
   .s0 { background-color: color-mix(in oklab, var(--vscode-foreground) 10%, var(--vscode-editor-background)); }
+  .past { background-color: color-mix(in oklab, var(--vscode-foreground) 4%, var(--vscode-editor-background)); }
   .s1 { background-color: color-mix(in oklab, var(--vscode-charts-green) 45%, var(--vscode-editor-background)); }
   .s2 { background-color: color-mix(in oklab, var(--vscode-charts-green) 63%, var(--vscode-editor-background)); }
   .s3 { background-color: color-mix(in oklab, var(--vscode-charts-green) 81%, var(--vscode-editor-background)); }

@@ -169,6 +169,11 @@ export function fmtEffort(effort: string | undefined): string {
   return effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
+/** A number of days: "1 day", "3,650 days". */
+export function fmtDays(days: number): string {
+  return days === 1 ? "1 day" : `${fmtInt(days)} days`;
+}
+
 /** ms-ago -> "just now" / "12s ago" / "3m ago" / "1h ago". */
 export function fmtAgo(ms: number): string {
   const s = Math.round(ms / 1000);

@@ -8,6 +8,7 @@
   Below it are the interactions of the workspace open in the window, or of another that you click.
   They replace the Recent interactions table, which mixed all workspaces.
 - A workspace's interactions go back up to a year, where the Recent table stopped at the latest 200 of all workspaces.
+- The stats tab now says how long history is kept, and that Claude Code's `cleanupPeriodDays` setting decides it.
 - Claude Code's settings and transcripts are now read from where `CLAUDE_CONFIG_DIR` moves them.
 - Where interactions from before 1.9.5 are gone and only their cost is known, the heat map and the table of workspaces say so.
 

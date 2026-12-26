@@ -86,8 +86,9 @@ For what you are actually billed, see the [Claude Console](https://platform.clau
 
 ## How Long History Is Kept
 
-The extension keeps its history for as long as Claude Code keeps its transcripts.
+The extension keeps its history for as long as Claude Code keeps its transcripts, with no limit of its own.
 That is 30 days, unless `cleanupPeriodDays` says otherwise in `~/.claude/settings.json` or in your organization's managed settings files.
+The stats tab says which period applies.
 
 - **History goes by whole months.**
   A month is deleted once all of it is older than that, except that this month and last month always stay.

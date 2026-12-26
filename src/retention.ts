@@ -132,6 +132,33 @@ export function firstMonthKept(days: number, nowMs: number): string {
   return utcMonthKey(Math.max(0, oldest));
 }
 
+/** How far back history goes, for saying so. */
+export interface KeptHistory {
+  /** The period it is kept for, in days. */
+  days: number;
+  /** When the first month kept under it starts. */
+  fromMs: number;
+  /** Claude Code's own period, where that is a shorter one. */
+  setting?: number;
+}
+
+/** How far back history goes under the period in force and the one the settings
+ *  give now. A longer one than that in force already counts, since a cleanup
+ *  takes it before it deletes anything. Undefined where neither is known. */
+export function keptHistory(
+  settled: Retention | undefined,
+  current: number | undefined,
+  nowMs: number,
+): KeptHistory | undefined {
+  const days = Math.max(settled?.days ?? 0, current ?? 0);
+  if (days === 0) return undefined;
+  return {
+    days,
+    fromMs: Date.parse(firstMonthKept(days, nowMs)),
+    setting: current !== undefined && current < days ? current : undefined,
+  };
+}
+
 /** A question as put to the user. */
 export function questionText({ from, to, months }: PeriodQuestion): string {
   const days = to === 1 ? "1 day" : `${to} days`;

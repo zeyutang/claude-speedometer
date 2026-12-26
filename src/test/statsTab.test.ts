@@ -1,6 +1,7 @@
 // The stats tab's two views of the history: the heat map's shades and what it
-// says of a day, whose interactions the list has, what the page can ask for, and
-// what an interaction read from its month's file shows.
+// says of a day, how far back history goes and by whose word, whose interactions
+// the list has, what the page can ask for, and what an interaction read from its
+// month's file shows.
 
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as assert from "node:assert/strict";
@@ -9,6 +10,7 @@ import * as os from "os";
 import * as path from "path";
 import { DrawnTab, installVscodeStub } from "../mockups/vscodeStub";
 import { parseProviders } from "../pricing";
+import { KeptHistory } from "../retention";
 import { Snapshot, Turn, utcDayKey, utcMonthKey } from "../types";
 
 // The shared state and the history are under a home directory fixed when these
@@ -27,6 +29,7 @@ const { SpeedStore } = require("../store") as typeof import("../store");
 type SpeedStore = InstanceType<typeof SpeedStore>;
 
 const DIR = path.join(HOME, ".claude-speedometer");
+const SETTINGS = path.join(HOME, ".claude", "settings.json");
 const DAY_MS = 24 * 60 * 60 * 1000;
 // A Tuesday afternoon in UTC, which the tests run in.
 const NOW = Date.parse("2026-12-22T15:00:00Z");
@@ -48,6 +51,7 @@ afterEach(() => {
   if (tz === undefined) delete process.env.TZ;
   else process.env.TZ = tz;
   fs.rmSync(DIR, { recursive: true, force: true });
+  fs.rmSync(path.dirname(SETTINGS), { recursive: true, force: true });
   setFolders();
 });
 
@@ -320,34 +324,43 @@ test("a workspace's name is only text, whatever is in it", () => {
   assert.deepEqual(listed(tab), ["a"]);
 });
 
-/** A heat map of days with these counts, the last of them on a Tuesday. */
-function mapOf(counts: number[], more: { incomplete?: boolean } = {}): string {
+const KEPT: KeptHistory = { days: 3_650, fromMs: Date.UTC(2016, 11) };
+
+/** A heat map with these counts on its last days, up to a Tuesday. */
+function mapOf(
+  counts: number[],
+  incomplete = false,
+  kept: KeptHistory | undefined = KEPT,
+): string {
   const first = Date.UTC(2025, 11, 21);
   const length = (Date.UTC(2026, 11, 22) - first) / DAY_MS + 1;
   const days = Array.from({ length }, (_, i) => {
     const count = counts[i - (length - counts.length)] ?? 0;
     const cost = { usd: count / 4, lowerBound: false, approximate: false };
-    const incomplete = count > 0 && (more.incomplete ?? false);
-    return { startMs: first + i * DAY_MS, count, cost, incomplete };
+    return {
+      startMs: first + i * DAY_MS,
+      count,
+      cost,
+      incomplete: count > 0 && incomplete,
+    };
   });
-  return heatMap(days);
+  return heatMap(days, kept);
 }
-/** The shade of each day that has a count, in order. */
-function shades(counts: number[]): string {
+/** The kind of each of the last `count` days, in order. */
+function kinds(map: string, count: number): string {
   const cells = [
-    ...mapOf(counts).matchAll(
-      /<td class="(\w+)" data-tip="[^"]* on \w+, (\w+ \d+, \d+)/g,
-    ),
-  ].map(([, shade, date]) => ({ shade, at: Date.parse(date) }));
+    ...map.matchAll(/<td class="([\w-]+)" data-tip="[^"]*?(\w{3} \d+, \d{4})/g),
+  ].map(([, kind, date]) => ({ kind, at: Date.parse(date) }));
   assert.equal(cells.length, 367);
   return cells
     .sort((a, b) => a.at - b.at)
-    .slice(-counts.length)
-    .map(({ shade }) => shade)
+    .slice(-count)
+    .map(({ kind }) => kind)
     .join(" ");
 }
 
 test("a quarter of the busy days takes each shade, the busiest the strongest", () => {
+  const shades = (counts: number[]) => kinds(mapOf(counts), counts.length);
   assert.equal(
     shades([1, 2, 3, 4, 0, 5, 6, 7, 80]),
     "s1 s1 s2 s2 s0 s3 s3 s4 s4",
@@ -361,7 +374,7 @@ test("a quarter of the busy days takes each shade, the busiest the strongest", (
 test("the heat map says what each day had, what the shades mean, and since when", () => {
   const map = mapOf([1, 0, 1_234]);
   assert.match(map, /"1 interaction on Sun, Dec 20, 2026\n\$0\.25"/);
-  assert.match(map, /"No interactions on Mon, Dec 21, 2026"/);
+  assert.match(map, /"No interactions on record for Mon, Dec 21, 2026"/);
   assert.match(map, /"1,234 interactions on Tue, Dec 22, 2026\n\$308\.50"/);
   assert.match(map, /1,235 interactions since Dec 20, 2026</);
   assert.match(map, /class="s2" data-tip="1 to 1,233 interactions"/);
@@ -373,9 +386,57 @@ test("the heat map says what each day had, what the shades mean, and since when"
   const year = mapOf(Array<number>(367).fill(2));
   assert.match(year, />734 interactions in the past year</);
   assert.match(
-    mapOf([3], { incomplete: true }),
+    mapOf([3], true),
     /"3 interactions on Tue, Dec 22, 2026\n\$0\.75\nSome of its interactions are no longer kept\."/,
   );
+});
+
+test("days from before the history kept say that it is by Claude Code's setting", () => {
+  const month = { days: 30, fromMs: Date.UTC(2026, 11, 20) };
+  const map = mapOf([0, 4, 0, 0], false, month);
+  assert.equal(kinds(map, 4), "past s4 s0 s0");
+  assert.match(
+    map,
+    /"Sat, Dec 19, 2026\nOlder than the 30 days that history is kept for, per Claude Code's cleanupPeriodDays setting\."/,
+  );
+  // One with an interaction, as the one displayed can be, is shown for it.
+  assert.equal(kinds(mapOf([2, 0, 0, 0], false, month), 4), "s4 s0 s0 s0");
+  assert.doesNotMatch(map, /unlimited|undefined/);
+});
+
+/** The note on how long history is kept. */
+const note = (tab: DrawnTab): string | undefined =>
+  />(History kept[^<]*)</.exec(body(tab))?.[1];
+
+test("the tab says how long history is kept, and that Claude Code's setting says so", () => {
+  const turns = [turn("a", "/src/a", 1)];
+  const set = (value: unknown): void => {
+    fs.mkdirSync(path.dirname(SETTINGS), { recursive: true });
+    fs.writeFileSync(SETTINGS, JSON.stringify({ cleanupPeriodDays: value }));
+  };
+  const per = "per Claude Code's cleanupPeriodDays setting";
+  // The default, where it is not set.
+  assert.equal(note(openTab(turns).tab), `History kept for 30 days, ${per}`);
+  set(3_650);
+  assert.equal(note(openTab(turns).tab), `History kept for 3,650 days, ${per}`);
+  assert.match(
+    body(openTab(turns).tab),
+    /The speedometer has no limit of its own\..*otherwise in ~\/\.claude\/settings\.json/,
+  );
+  // A longer one than is in force counts already.
+  const inForce = (days: number) => openTab(turns, { retention: { days } }).tab;
+  assert.equal(note(inForce(30)), `History kept for 3,650 days, ${per}`);
+  set(1);
+  assert.equal(note(inForce(1)), `History kept for 1 day, ${per}`);
+  // A shorter one does not until the user agrees.
+  assert.equal(
+    note(inForce(365)),
+    "History kept for 365 days, longer than Claude Code's cleanupPeriodDays setting of 1",
+  );
+  // Where it cannot be told, the one in force goes on.
+  set("soon");
+  assert.equal(note(inForce(90)), `History kept for 90 days, ${per}`);
+  assert.equal(note(openTab(turns).tab), undefined);
 });
 
 test("days and costs whose interactions are no longer kept say so", () => {
