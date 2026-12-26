@@ -16,7 +16,7 @@ The pictures show sample data.
 
 <img src="tooltip.png" alt="The overlay above the speedometer, with the latest interaction's speed, model, tokens, timing, and cost" width="440">
 
-![The stats tab, with the latest speed, cost totals, a heat map of the past year, each workspace's costs, and the interactions of one](panel.png)
+![The stats tab, with the latest speed, cost totals, a heat map of the past year, each workspace's costs, and the interactions of one by the hour and as a list](panel.png)
 
 ## Setup
 
@@ -57,7 +57,7 @@ If you already export Claude Code's telemetry to a collector of your own, these 
 - **Activity** shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
   Darker means more, compared with your other days, and hovering a day shows its count and cost.
 - **Workspaces** are the folders your sessions run in, each with its costs.
-  Click one to see its interactions.
+  Click one to see its interactions, first by the hour, week by week, then as a list.
   Click it again to see those of all workspaces.
 
 The stats cover every Claude Code session on your machine, and can [count your other machines](#counting-other-machines) too.

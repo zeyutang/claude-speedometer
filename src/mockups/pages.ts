@@ -33,6 +33,7 @@ const THEME: Record<string, string> = {
   "--vscode-modernEditorTab-activeForeground": "#ededed",
   "--vscode-modernPanel-border": "#242526",
   "--vscode-scrollbar-shadow": "rgba(25, 27, 29, 0.3)",
+  "--vscode-scrollbarSlider-background": "rgba(168, 169, 170, 0.52)",
   "--vscode-tree-tableOddRowsBackground": "rgba(191, 191, 191, 0.04)",
   "--vscode-statusBar-background": "#191a1b",
   "--vscode-statusBar-foreground": "#8c8c8c",
@@ -62,8 +63,13 @@ const CODICON_CSS = fs
     `url(data:font/ttf;base64,${CODICON_FONT.toString("base64")})`,
   );
 
-// What VS Code gives a webview's page ahead of the extension's own styles.
+// What VS Code gives a webview's page ahead of the extension's own styles. A
+// scrollbar in the colors it sets on the page is the system's to draw, which
+// macOS does only while something scrolls, and so is left out here.
 const WEBVIEW_CSS = `@layer vscode-default {
+  :not(.hours-scroll) { scrollbar-width: none; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background-color: var(--vscode-scrollbarSlider-background); }
   body { margin: 0; padding: 0 20px; color: var(--vscode-editor-foreground); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
 }`;
 

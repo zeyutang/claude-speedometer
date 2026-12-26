@@ -6,6 +6,7 @@ import {
   WorkspaceActivity,
   WorkspaceCosts,
   activityOf,
+  weeksByHour,
   workspaceNames,
 } from "./activity";
 import { BillingService } from "./billing";
@@ -14,8 +15,10 @@ import {
   COST_ONLY,
   COST_ONLY_REASON,
   HEAT_MAP_CSS,
-  HEAT_MAP_WIDTH,
-  heatMap,
+  WEEKS_IN_VIEW,
+  YEAR_MAP_WIDTH,
+  hourMap,
+  yearMap,
 } from "./heatMap";
 import { escapeHtml, tip } from "./html";
 import { addWindows } from "./machines";
@@ -164,7 +167,7 @@ function widthOf(columns: Column[], free: number): number {
 // The width from which the cost totals and the heat map sit side by side: what
 // the totals take, at most some 310px, and the heat map, with a gap between them.
 const OVERVIEW_GAP = 56;
-const OVERVIEW_WIDTH = 310 + OVERVIEW_GAP + HEAT_MAP_WIDTH;
+const OVERVIEW_WIDTH = 310 + OVERVIEW_GAP + YEAR_MAP_WIDTH;
 
 /** A table's column widths and header row, the same on every redraw. A wide
  *  column's col and header carry the class that hides them until the table is
@@ -402,13 +405,13 @@ export class StatsPanel {
         <hr />
         <div class="activity">
           <div class="heading"><h3>Activity</h3>${kept ? keptNote(kept) : ""}</div>
-          ${heatMap(activity.days, kept)}
+          ${yearMap(activity.days, kept)}
         </div>
       </div>
 
       <hr />
       <h3>Workspaces</h3>
-      ${this.renderWorkspaces(activity, now)}
+      ${this.renderWorkspaces(activity, now, kept)}
       <p class="muted note">An interaction is one prompt's API calls to one
       model, so a helper call on another model, such as the Haiku call that
       names a session, counts as its own. Those of every Claude Code session in
@@ -426,8 +429,13 @@ export class StatsPanel {
       marked \u2265.</p>`;
   }
 
-  /** The table of workspaces, and below it the interactions of one, or of all. */
-  private renderWorkspaces(activity: Activity, now: number): string {
+  /** The table of workspaces, and below it the interactions of one, or of all:
+   *  week by week by the hour, then as a list. */
+  private renderWorkspaces(
+    activity: Activity,
+    now: number,
+    kept: KeptHistory | undefined,
+  ): string {
     const workspaces = arrange(activity.workspaces);
     if (workspaces.length === 0) {
       return `<p class="muted">No interactions in the past year.</p>`;
@@ -442,8 +450,11 @@ export class StatsPanel {
     const names = listed
       ? undefined
       : new Map(workspaces.map((w) => [w.path, w.name]));
-    // Another list is another element to the page, and so starts at its top. No
-    // path is only a star.
+    const weeks = weeksByHour(turns, now, WEEKS_IN_VIEW);
+    const from = Math.max(activity.days[0].startMs, kept?.fromMs ?? 0);
+    const hours = weeks.length > 0 ? hourMap(weeks, now, from) : undefined;
+    // Another list is another element to the page, and so starts at its top, and
+    // its hours at the latest. No path is only a star.
     const id = escapeHtml(listed?.path ?? "*");
     return `<div class="table-scroll workspaces-scroll">
         <table class="rows workspaces">
@@ -454,7 +465,11 @@ export class StatsPanel {
         </table>
       </div>
 
-      <h3 class="of">Interactions in <span>${escapeHtml(listed?.name ?? "all workspaces")}</span></h3>
+      <div class="heading of">
+        <h3>Interactions in <span>${escapeHtml(listed?.name ?? "all workspaces")}</span></h3>
+        ${hours ? `<span class="muted">By the hour ${hours.key}</span>` : ""}
+      </div>
+      ${hours ? `<div class="heat-scroll hours-scroll" data-key="${id}">${hours.map}</div>` : ""}
       <div class="table-scroll list-scroll" data-key="${id}">
         <table class="rows list ${listed ? "of-one" : "of-all"}">
           ${listed ? LIST_HEAD : ALL_HEAD}
@@ -900,7 +915,7 @@ function newNonce(): string {
 // its theme and role) as they are. Once the list is scrolled, the rows in view
 // stay where they are as new ones arrive above them, and scrolled or not, the
 // rows keep the shade they had. The list of another workspace is another
-// element, and so starts at its top.
+// element, and so starts at its top, as its hours do at the latest.
 //
 // It tells the extension which workspace is clicked, and when older interactions
 // are asked for, and shows either once the body that comes back has it.
@@ -1022,10 +1037,12 @@ const PAGE_SCRIPT = `(() => {
     else if (switched > kept / 2) content.classList.toggle("shade-odd");
   }
 
+  // The text of an element's tooltip, or its name where that is the text.
+  const textOf = (el) => el.dataset.tip || el.getAttribute("aria-label");
   function show(fade) {
     timer = 0;
-    if (!target || !target.isConnected || !target.dataset.tip) return hide();
-    tip.textContent = target.dataset.tip;
+    if (!target || !target.isConnected || !textOf(target)) return hide();
+    tip.textContent = textOf(target);
     tip.classList.toggle("fade", fade);
     tip.classList.add("shown");
     place();
@@ -1127,7 +1144,7 @@ const PAGE_SCRIPT = `(() => {
     if (!target) return;
     const el = pointed();
     if (el !== target) aim(el);
-    else if (!target.dataset.tip) hide();
+    else if (!textOf(target)) hide();
     else if (tip.classList.contains("shown")) show(false);
   });
   vscode.postMessage({ type: "ready" });
@@ -1168,12 +1185,13 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
     color: var(--vscode-descriptionForeground);
     margin: 0 0 8px 0;
   }
+  h3 span { text-transform: none; letter-spacing: normal; font-size: 12px; color: var(--vscode-foreground); }
   /* A heading with a word on what is below it at the end of its line. */
   .heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 24px; margin-bottom: 8px; }
   .heading h3 { margin: 0; }
   .heading > span { line-height: 13px; }
-  h3.of { margin-top: 16px; }
-  h3.of span { text-transform: none; letter-spacing: normal; font-size: 12px; color: var(--vscode-foreground); }
+  .heading .heat-key { margin-left: 10px; }
+  .heading.of { justify-content: flex-start; margin-top: 16px; }
   button {
     padding: 0;
     border: 0;
@@ -1194,7 +1212,7 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   /* The totals beside the heat map, or above it with a rule between them where
      the tab is too narrow for both. */
   .overview { display: flex; flex-direction: column; }
-  .activity { max-width: ${HEAT_MAP_WIDTH}px; }
+  .activity { max-width: ${YEAR_MAP_WIDTH}px; }
   @container (min-width: ${OVERVIEW_WIDTH}px) {
     .overview { flex-direction: row; gap: ${OVERVIEW_GAP}px; }
     .overview > hr { display: none; }
@@ -1223,6 +1241,13 @@ ${HEAT_MAP_CSS}
      The page script holds the rows in view in place as rows arrive, which
      the browser's own scroll anchoring does not do for this table. */
   .list-scroll { flex: 1 1 0px; min-height: 114px; overflow-anchor: none; }
+  /* The hours are an overview of the list below them. The weeks in view fill
+     the box, with none cut short as a cue that more follow, so its scrollbar is
+     the cue: one of the page's own, since macOS hides the system's, and looking
+     slimmer than the strip that takes the pointer. */
+  .hours-scroll { margin-bottom: 10px; scrollbar-color: auto; }
+  .hours-scroll::-webkit-scrollbar { height: 10px; }
+  .hours-scroll::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 5px; background-clip: padding-box; }
   /* As wide as the window, the columns of free text taking what the others
      leave, down to the least width that they keep (see WORKSPACE_MIN_WIDTH and
      FREE_MIN_WIDTH), below which the table scrolls sideways within its box. */

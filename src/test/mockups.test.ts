@@ -20,5 +20,6 @@ test("the README's pictures show the sample as the extension draws it", async ()
   assert.match(html, /interactions in the past year/);
   assert.match(html, /Local \(PST\)/);
   assert.match(html, /History kept for 365 days, per Claude Code/);
+  assert.match(html, /class="hours"/);
   assert.doesNotMatch(html, />unpriced<|Cost only|Older than|Unknown/);
 });

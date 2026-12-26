@@ -44,7 +44,6 @@ function shoot(browser: string, page: string, picture: string): void {
       browser,
       [
         "--force-device-scale-factor=2",
-        "--hide-scrollbars",
         "--default-background-color=00000000",
         "--virtual-time-budget=2000",
         ...args,

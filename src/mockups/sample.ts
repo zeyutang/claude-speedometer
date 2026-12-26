@@ -228,11 +228,14 @@ function earlier(): string[][] {
     const shares = underway.flatMap(([name, { share }]) =>
       Array<string>(share).fill(name),
     );
+    // Work comes in bursts, one in the morning, one in the afternoon and one in
+    // the evening, each starting on some hour from 9.
+    const bursts = [9, 13, 17].map((hour) => hour + Math.floor(next(3)));
     for (let left = Math.floor(next(MOST[day.getDay()])); left > 0; left--) {
       const project = shares[Math.floor(next(shares.length))];
       const { model, effort } = PROJECTS[project];
-      // Seconds into the day, from 9 in the morning to 9 in the evening.
-      day.setHours(9, 0, Math.floor(next(12 * 60 * 60)));
+      const burst = bursts[Math.floor(next(bursts.length))];
+      day.setHours(burst, 0, Math.floor(next(100 * 60)));
       const requests = 1 + Math.floor(next(24));
       const output = requests * (300 + Math.floor(next(600)));
       const context = 30_000 + Math.floor(next(90_000));

@@ -1,7 +1,7 @@
-// The stats tab's two views of the history: the heat map's shades and what it
-// says of a day, how far back history goes and by whose word, whose interactions
-// the list has, what the page can ask for, and what an interaction read from its
-// month's file shows.
+// The stats tab's views of the history: the heat maps' shades and what they say of
+// a day and of an hour, how far back history goes and by whose word, whose
+// interactions the list has, what the page can ask for, and what an interaction
+// read from its month's file shows.
 
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as assert from "node:assert/strict";
@@ -23,7 +23,9 @@ const drawn = installVscodeStub();
 const vscode = require("vscode") as {
   workspace: { workspaceFolders: unknown };
 };
-const { heatMap } = require("../heatMap") as typeof import("../heatMap");
+const { hourMap, yearMap } =
+  require("../heatMap") as typeof import("../heatMap");
+const { weeksByHour } = require("../activity") as typeof import("../activity");
 const { StatsPanel } = require("../panel") as typeof import("../panel");
 const { SpeedStore } = require("../store") as typeof import("../store");
 type SpeedStore = InstanceType<typeof SpeedStore>;
@@ -388,7 +390,7 @@ test("a workspace's name is only text, whatever is in it", () => {
 
 const KEPT: KeptHistory = { days: 3_650, fromMs: Date.UTC(2016, 11) };
 
-/** A heat map with these counts on its last days, up to a Tuesday. */
+/** A map of the year with these counts on its last days, up to a Tuesday. */
 function mapOf(
   counts: number[],
   incomplete = false,
@@ -406,12 +408,14 @@ function mapOf(
       incomplete: count > 0 && incomplete,
     };
   });
-  return heatMap(days, kept);
+  return yearMap(days, kept);
 }
 /** The kind of each of the last `count` days, in order. */
 function kinds(map: string, count: number): string {
   const cells = [
-    ...map.matchAll(/<td class="([\w-]+)" data-tip="[^"]*?(\w{3} \d+, \d{4})/g),
+    ...map.matchAll(
+      /<td class="([\w-]+)" data-tip aria-label="[^"]*?(\w{3} \d+, \d{4})/g,
+    ),
   ].map(([, kind, date]) => ({ kind, at: Date.parse(date) }));
   assert.equal(cells.length, 367);
   return cells
@@ -439,7 +443,7 @@ test("each shade takes its share of the busy days, and days alike the lighter", 
   assert.equal(shades([0]), "s0");
 });
 
-test("the heat map says what each day had, what the shades mean, and since when", () => {
+test("the year says what each day had, what the shades mean, and since when", () => {
   const map = mapOf([1, 0, 1_234]);
   assert.match(map, /"1 interaction on Sun, Dec 20, 2026\n\$0\.25"/);
   assert.match(map, /"No interactions on record for Mon, Dec 21, 2026"/);
@@ -513,7 +517,7 @@ test("days and costs of which only the cost is left say which versions dropped t
   const { tab } = openTab([turn("a", "/src/a", 1)], { dailyCost });
   assert.match(
     body(tab),
-    /<td class="cost-only" data-tip="Mon, Nov 30, 2026\n\$16\.00\nVersions of the speedometer before 1\.9\.5 dropped interactions after 7 days/,
+    /<td class="cost-only" data-tip aria-label="Mon, Nov 30, 2026\n\$16\.00\nVersions of the speedometer before 1\.9\.5 dropped interactions after 7 days/,
   );
   assert.match(
     body(tab),
@@ -523,4 +527,168 @@ test("days and costs of which only the cost is left say which versions dropped t
   assert.match(row, />Cost only \(before 1\.9\.5\)</);
   const costs = [...row.matchAll(/>(\$[^<]*)</g)].map(([, usd]) => usd);
   assert.deepEqual(costs, ["$0.00", "$0.00", "$0.00", "$16.00", "$16.00"]);
+});
+
+/** The weeks of some interactions by the hour, as the map has them: the dates of
+ *  each, and every hour with any by its hover text. */
+function hoursOf(turns: Turn[]): { weeks: string[]; hours: string[] } {
+  const { map } = hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0);
+  return {
+    weeks: [...map.matchAll(/<td colspan="24">([^<]*)</g)].map(([, week]) =>
+      week.replace(/[\s\u2009]+/g, " "),
+    ),
+    hours: [...map.matchAll(/data-tip aria-label="([^"]*)"/g)].map(
+      ([, text]) => text,
+    ),
+  };
+}
+
+test("the hours go week by week, from the first with an interaction to the last", () => {
+  const at = (iso: string): Turn =>
+    turn(iso, "/src/a", (nowMs - Date.parse(iso)) / 60_000);
+  const { weeks, hours } = hoursOf([
+    at("2026-12-22T14:59:59Z"),
+    at("2026-12-22T14:00:00Z"),
+    at("2026-12-22T13:59:59Z"),
+    at("2026-12-20T23:30:00Z"),
+    at("2026-11-30T00:00:00Z"),
+  ]);
+  assert.deepEqual(weeks, [
+    "Nov 29 \u2013 Dec 5",
+    "Dec 6 \u2013 12",
+    "Dec 13 \u2013 19",
+    "Dec 20 \u2013 26",
+  ]);
+  // Within each week by the day, from Sunday.
+  assert.deepEqual(hours, [
+    "1 interaction on Mon, Nov 30, 2026, 00:00 to 01:00\n$1.00",
+    "1 interaction on Sun, Dec 20, 2026, 23:00 to 24:00\n$1.00",
+    "1 interaction on Tue, Dec 22, 2026, 13:00 to 14:00\n$1.00",
+    "2 interactions on Tue, Dec 22, 2026, 14:00 to 15:00\n$2.00",
+  ]);
+  // One last worked in long ago shows when, and one worked in ever since goes
+  // back the whole year.
+  const longAgo = at("2025-12-27T12:00:00Z");
+  assert.deepEqual(hoursOf([longAgo]), {
+    weeks: ["Dec 21 \u2013 27, 2025"],
+    hours: ["1 interaction on Sat, Dec 27, 2025, 12:00 to 13:00\n$1.00"],
+  });
+  assert.equal(hoursOf([longAgo, turn("now", "/src/a", 0)]).weeks.length, 53);
+});
+
+test("weeks before the first interaction fill the view, and only it", () => {
+  const latest = turn("a", "/src/a", 0);
+  const weeks = weeksByHour([latest], nowMs, 4);
+  assert.deepEqual(
+    weeks.map((week) => [new Date(week.startMs).toISOString(), week.filler]),
+    [
+      ["2026-11-29T00:00:00.000Z", true],
+      ["2026-12-06T00:00:00.000Z", true],
+      ["2026-12-13T00:00:00.000Z", true],
+      ["2026-12-20T00:00:00.000Z", false],
+    ],
+  );
+  const { map } = hourMap(weeks, nowMs, 0);
+  assert.equal(map.match(/<div class="week filler">/g)?.length, 3);
+  assert.equal(map.match(/<div class="week">/g)?.length, 1);
+  // None where there are as many weeks without them, idle ones among them.
+  const before = turn("b", "/src/a", 3 * 7 * 24 * 60);
+  assert.deepEqual(
+    weeksByHour([latest, before], nowMs, 4).map((week) => week.filler),
+    [false, false, false, false],
+  );
+  assert.deepEqual(weeksByHour([], nowMs, 4), []);
+});
+
+test("hours from before the history are fainter than those without interactions", () => {
+  const weeks = weeksByHour([turn("a", "/src/a", 0)], nowMs, 1);
+  const kinds = (fromMs: number): Record<string, number> => {
+    const { map } = hourMap(weeks, nowMs, fromMs);
+    const count = (kind: string): number =>
+      map.split(`<td class="${kind}"`).length - 1;
+    return { past: count("past"), none: count("s0"), one: count("s1") };
+  };
+  // 16 of Tuesday's hours have begun, the last with the interaction.
+  assert.deepEqual(kinds(0), { past: 0, none: 63, one: 1 });
+  assert.deepEqual(kinds(Date.parse("2026-12-21T00:00Z")), {
+    past: 24,
+    none: 39,
+    one: 1,
+  });
+  // The tab takes it from the start of the months kept, or of the year.
+  const week = 7 * 24 * 60;
+  const past = (minutesAgo: number, retention?: { days: number }): number => {
+    const { tab } = openTab([turn("a", "/src/a", minutesAgo)], { retention });
+    const [, map] = body(tab).split(`<div class="hours">`);
+    return map.split(`<td class="past"`).length - 1;
+  };
+  // November, the first month kept for the default of 30 days, starts with the
+  // second of eight weeks.
+  assert.equal(past(week), 7 * 24);
+  assert.equal(past(week, { days: 365 }), 0);
+  assert.equal(past(52 * week, { days: 3_650 }), 7 * 7 * 24);
+});
+
+test("each week by the hour is a table of its own, with every day named", () => {
+  const { map } = hourMap(
+    weeksByHour([turn("a", "/src/a", 0)], nowMs, 5),
+    nowMs,
+    0,
+  );
+  const tables = map.split("<table").slice(1);
+  assert.equal(tables.length, 5);
+  for (const table of tables) {
+    const [head, body] = table.split("<tbody>");
+    assert.deepEqual(
+      [...head.matchAll(/<td colspan="3">(\d\d)</g)].map(([, name]) => name),
+      ["00", "03", "06", "09", "12", "15", "18", "21"],
+    );
+    const days = [...body.matchAll(/<th scope="row">([^<]*)<(.*?)<\/tr>/gs)];
+    assert.deepEqual(
+      days.map(([, day, hours]) => [day, hours.match(/<td/g)?.length]),
+      ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => [d, 24]),
+    );
+  }
+});
+
+test("an hour still to come has no square, and one is told by the local clock", () => {
+  // The clocks go back an hour at 2 AM on Nov 1, and forward on Mar 8.
+  process.env.TZ = "America/Los_Angeles";
+  nowMs = Date.parse("2026-11-01T18:30:00Z"); // 10:30 AM
+  const squares = (turns: Turn[]): number =>
+    hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0).map.match(/<td class="s/g)!
+      .length;
+  const both = [
+    turn("before", "/src/a", 0, { lastMs: Date.parse("2026-11-01T08:15Z") }),
+    turn("after", "/src/a", 0, { lastMs: Date.parse("2026-11-01T09:15Z") }),
+  ];
+  assert.deepEqual(hoursOf(both).hours, [
+    "2 interactions on Sun, Nov 1, 2026, 01:00 to 02:00\n$2.00",
+  ]);
+  assert.equal(squares(both), 11);
+  const spring = turn("spring", "/src/a", 0, {
+    lastMs: Date.parse("2026-03-08T10:15Z"),
+  });
+  assert.deepEqual(hoursOf([spring]).hours, [
+    "1 interaction on Sun, Mar 8, 2026, 03:00 to 04:00\n$1.00",
+  ]);
+  assert.equal(squares([spring]), 7 * 24);
+});
+
+test("the hours are of the workspace listed, and of all where all are", () => {
+  setFolders("/src/a");
+  const { tab } = openTab([
+    turn("a", "/src/a", 0),
+    turn("b", "/src/b", 60),
+    turn("c", "/src/b", 61, { outputTokens: 0 }),
+  ]);
+  const hours = (): number =>
+    body(tab).match(/data-tip aria-label="\d+ interactions? on [^"]*:00 to /g)
+      ?.length ?? 0;
+  assert.equal(hours(), 1);
+  tab.send({ type: "workspace", path: "/src/a" });
+  assert.equal(hours(), 2);
+  // One with nothing to list has none to show.
+  const only = openTab([turn("c", "/src/b", 1, { outputTokens: 0 })]).tab;
+  assert.doesNotMatch(body(only), /By the hour|class="hours"/);
 });

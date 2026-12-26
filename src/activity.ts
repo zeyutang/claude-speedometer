@@ -1,6 +1,6 @@
-// What the stats tab's two views of the history are drawn from: the past year's
-// interactions by the local day they ended on, for the heat map, and by the
-// workspace they ran in. Every interaction counts, whichever model or provider
+// What the stats tab's views of the history are drawn from: the past year's
+// interactions by the local day they ended on, by the workspace they ran in, and
+// week by week by the hour. Every interaction counts, whichever model or provider
 // served it and whichever machine it ran on.
 
 import { ListedTurn, SpeedStore } from "./store";
@@ -23,15 +23,29 @@ const WEEKS = 53;
 // differ by for the difference to be shown, which is half a cent.
 const LEAST_GAP_USD = 0.005;
 
-/** One local day of the past year. */
-export interface ActivityDay {
-  startMs: number;
-  /** How many interactions ended on it. */
+/** A stretch of time, by the interactions that ended in it. */
+export interface ActivityCell {
   count: number;
   cost: CostWindow;
+}
+
+/** One local day of the past year. */
+export interface ActivityDay extends ActivityCell {
+  startMs: number;
   /** Whether part of its cost is that of interactions no longer kept, which
    *  `count` therefore leaves out. */
   incomplete: boolean;
+}
+
+/** One week by the hour. */
+export interface ActivityWeek {
+  /** When its Sunday starts. */
+  startMs: number;
+  /** Its hours by local time, 24 for each day. */
+  hours: ActivityCell[];
+  /** Whether it is one from before the first interaction, there to fill the
+   *  view. */
+  filler: boolean;
 }
 
 /** A cost over each window that the Cost section totals, by local days, and over
@@ -91,14 +105,7 @@ export function activityOf(
   const counted = new Map<number, number>(); // USD by UTC day, from the epoch
   const turns = store.getTurns(starts[0]);
   for (const t of turns) {
-    const cost = bankedCost(t);
-    const usd = cost.state === "unpriced" ? 0 : cost.usd;
-    const unpriced = isUnpriced(t, cost);
-    const add = (w: CostWindow): void => {
-      w.usd += usd;
-      if (unpriced) w.lowerBound = true;
-    };
-
+    const { usd, add } = costAdder(t);
     const day = days[indexOfDay(starts, t.lastMs)];
     if (isListed(t)) day.count += 1;
     add(day.cost);
@@ -140,6 +147,65 @@ export function activityOf(
     workspaces: [...workspaces.values()],
     unplaced: unplacedOf(totals, [...workspaces.values()], unplacedUsd),
   };
+}
+
+/** What a turn cost, and what adds it to a total. */
+function costAdder(t: ListedTurn): {
+  usd: number;
+  add: (total: CostWindow) => void;
+} {
+  const cost = bankedCost(t);
+  const usd = cost.state === "unpriced" ? 0 : cost.usd;
+  const unpriced = isUnpriced(t, cost);
+  const add = (total: CostWindow): void => {
+    total.usd += usd;
+    if (unpriced) total.lowerBound = true;
+  };
+  return { usd, add };
+}
+
+/** The weeks from the first of the past year in which any of `turns` was an
+ *  interaction to the last, the oldest first, by the hour each ended in. Ending
+ *  there rather than today, they show when a workspace was last worked in. Where
+ *  they are fewer than `least`, the weeks before them make up the number. */
+export function weeksByHour(
+  turns: readonly ListedTurn[],
+  nowMs: number,
+  least: number,
+): ActivityWeek[] {
+  const starts = dayStarts(nowMs);
+  let first = Infinity;
+  let last = -Infinity;
+  for (const t of turns) {
+    if (!isListed(t)) continue;
+    const week = Math.floor(indexOfDay(starts, t.lastMs) / 7);
+    first = Math.min(first, week);
+    last = Math.max(last, week);
+  }
+  if (first > last) return [];
+  const from = Math.min(first, last + 1 - least);
+  const sunday = new Date(starts[0]);
+  const weeks = Array.from({ length: last + 1 - from }, (_, i) => ({
+    startMs: new Date(
+      sunday.getFullYear(),
+      sunday.getMonth(),
+      sunday.getDate() + 7 * (from + i),
+    ).getTime(),
+    hours: Array.from({ length: 7 * 24 }, () => ({
+      count: 0,
+      cost: nothing(),
+    })),
+    filler: from + i < first,
+  }));
+  for (const t of turns) {
+    const day = indexOfDay(starts, t.lastMs);
+    const week = weeks[Math.floor(day / 7) - from];
+    if (!week) continue;
+    const hour = week.hours[(day % 7) * 24 + new Date(t.lastMs).getHours()];
+    if (isListed(t)) hour.count += 1;
+    costAdder(t).add(hour.cost);
+  }
+  return weeks;
 }
 
 const WINDOWS = ["today", "week", "month", "lastMonth"] as const;
