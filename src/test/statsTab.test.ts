@@ -233,7 +233,9 @@ test("a workspace says where its folder is, from the home directory if inside it
     ];
     const { tab } = openTab(paths.map((p, i) => turn(`t${i}`, p, i)));
     const shown = [
-      ...body(tab).matchAll(/<button[^>]*>([^<]*)<\/button>.*?<span>([^<]*)</g),
+      ...body(tab).matchAll(
+        /<button[^>]*>([^<]*)<\/button>.*?<span class="in">([^<]*)</g,
+      ),
     ].map(([, name, where]) => [name, where]);
     assert.deepEqual(shown, [
       ["app", "~/src"],

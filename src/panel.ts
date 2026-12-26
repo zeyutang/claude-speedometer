@@ -1,6 +1,5 @@
 import { randomBytes } from "crypto";
 import * as fs from "fs";
-import * as os from "os";
 import * as vscode from "vscode";
 import {
   WorkspaceActivity,
@@ -130,12 +129,12 @@ const LIST_COLUMNS: Column[] = [
   { head: "Cost", num: true, width: 62 + ROW_INSET },
 ];
 
-// The least width that Workspace keeps, which holds a name of some fifteen
-// characters beside the mark of the window's own, and that Model | Effort does,
-// which holds its header and a dozen characters, their gutters included. Where
-// the window cannot spare it and the widths set for the columns that always
-// show, a table stops narrowing and scrolls sideways within its box instead.
-const WORKSPACE_MIN_WIDTH = 180;
+// The least width that Workspace keeps, which holds a name of some two dozen
+// characters, and that Model | Effort does, which holds its header and a dozen
+// characters, their gutters included. Where the window cannot spare it and the
+// widths set for the columns that always show, a table stops narrowing and
+// scrolls sideways within its box instead.
+const WORKSPACE_MIN_WIDTH = 160;
 const MODEL_MIN_WIDTH = 92;
 
 // The least width that Model | Effort keeps while the wide columns show, its
@@ -506,19 +505,17 @@ function workspaceRow(w: ShownWorkspace, listed: boolean): string {
     .join("\n");
   const open = w.open ? `<span class="here">this window</span>` : "";
   return `<tr data-key="${key}" data-workspace="${key}"${listed ? ` class="listed"` : ""}>
-          <td${tip(hover)}><div class="workspace"><div><button type="button" aria-pressed="${listed}">${escapeHtml(w.name)}</button>${open}</div><span>${escapeHtml(parentOf(w.path))}</span></div></td>
+          <td${tip(hover)}><div class="workspace"><button type="button" aria-pressed="${listed}">${escapeHtml(w.name)}</button>${open}<span class="in">${escapeHtml(fmtPath(parentOf(w.path)))}</span></div></td>
           <td${tip(fmtTimestamp(w.lastMs))}>${fmtTimestampShort(w.lastMs)}</td>
           <td class="num">${fmtInt(w.count)}</td>
           ${costCells(w.costs)}
         </tr>`;
 }
 
-/** The folder that a workspace's is in, from the home directory where it is
- *  inside that. Another machine's path can have the other kind of separator. */
+/** The folder that a workspace's is in. Another machine's path can have the other
+ *  kind of separator. */
 function parentOf(workspace: string): string {
-  const parent = workspace.replace(/[/\\]+[^/\\]*[/\\]*$/, "");
-  const home = os.homedir();
-  return isWithinDir(parent, home) ? `~${parent.slice(home.length)}` : parent;
+  return workspace.replace(/[/\\]+[^/\\]*[/\\]*$/, "");
 }
 
 /** The row of what the workspaces leave of the Cost section's totals. */
@@ -1180,7 +1177,7 @@ ${HEAT_MAP_CSS}
      leave, down to the least width that it keeps (see WORKSPACE_MIN_WIDTH and
      MODEL_MIN_WIDTH), below which the table scrolls sideways within its box. */
   table.rows { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
-  table.workspaces { min-width: ${WORKSPACES_WIDTH}px; }
+  .workspaces { min-width: ${WORKSPACES_WIDTH}px; }
   table.list { min-width: ${LIST_WIDTH}px; }
   /* The wide columns show only where every column fits with Model | Effort
      keeping MODEL_WIDE_WIDTH, a column and its cells hiding together so that no
@@ -1213,19 +1210,21 @@ ${HEAT_MAP_CSS}
   table.list .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
   /* A workspace's row is picked like an item of VS Code's own lists. Its height
      is set, 21px below a header of 19px, for the box to cut one in half. */
-  table.workspaces { line-height: 15px; }
-  table.workspaces tbody td { padding-top: 3px; padding-bottom: 3px; }
+  .workspaces { line-height: 15px; }
+  .workspaces tbody td { padding-top: 3px; padding-bottom: 3px; }
   tr[data-workspace] { cursor: pointer; }
   tr[data-workspace]:hover { background: var(--vscode-list-hoverBackground); }
   tr.listed, tr.listed:hover { background: var(--vscode-list-inactiveSelectionBackground); }
   .vscode-high-contrast tr.listed { outline: 1px solid var(--vscode-contrastActiveBorder); outline-offset: -1px; }
-  /* Short of room, all of where the folder is gives way before any of its
-     name does. */
-  .workspace, .workspace > div { display: flex; align-items: center; gap: 8px; }
-  .workspace > div { flex: none; max-width: 100%; }
-  .workspace button, .workspace > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .here { flex: none; padding: 0 4px; border: 1px solid color-mix(in srgb, currentColor 40%, transparent); border-radius: 3px; font-size: 10px; line-height: 13px; }
-  .here, .workspace > span, .zero { color: var(--vscode-descriptionForeground); }
+  /* One line, of which only what fits shows: after the name, the mark of the
+     window's own, and where the folder is, each dropping to a line out of sight
+     where there is no room for it, so that neither takes any from the name. */
+  .workspace { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; height: 15px; overflow: hidden; }
+  .workspace > * { overflow: hidden; text-overflow: ellipsis; }
+  .workspace button { max-width: 100%; }
+  .workspace .in { flex: 1 1 80px; min-width: 0; }
+  .here { box-sizing: border-box; height: 15px; padding: 0 4px; border: 1px solid color-mix(in srgb, currentColor 40%, transparent); border-radius: 3px; font-size: 10px; line-height: 13px; }
+  .here, .in, .zero { color: var(--vscode-descriptionForeground); }
   /* Clear of the scrollbar that macOS lays over the bottom of the box. */
   .older { position: sticky; left: ${ROW_INSET}px; margin: 6px 0 18px ${ROW_INSET}px; font-size: 12px; color: var(--vscode-textLink-foreground); }
   .note { margin-top: 12px; }
