@@ -9,8 +9,13 @@ import * as http from "http";
 import { AddressInfo } from "net";
 import * as os from "os";
 import * as path from "path";
-import { PeriodAnswer, PeriodQuestion, questionText } from "../retention";
-import { Snapshot, Turn, turnKey, utcDayKey } from "../types";
+import {
+  PeriodAnswer,
+  PeriodQuestion,
+  firstMonthKept,
+  questionText,
+} from "../retention";
+import { Snapshot, Turn, turnKey, utcDayKey, utcMonthKey } from "../types";
 
 // The shared state and the history are under a home directory fixed when these
 // modules load, so they load only once it is a scratch one.
@@ -441,6 +446,70 @@ test("a shorter period that would delete nothing yet is asked about once it woul
   mock.timers.tick(DAY_MS);
   assert.equal(period.asked.length, 1);
   assert.deepEqual(ids(readState().turns), ["nov"]);
+});
+
+test("whatever the setting goes through, no history within it is lost", async () => {
+  let state = 7;
+  /** The next of a fixed run of numbers from 0 up to `below`. */
+  const next = (below: number): number => {
+    state = (state * 1_103_515_245 + 12_345) % 2 ** 31;
+    return Math.floor((state / 2 ** 31) * below);
+  };
+  const settings = [undefined, 1, 7, 30, 45, 90, 200, 365, 3_650];
+  const period = new Period(30);
+  nowMs = Date.parse("2024-06-01T12:00:00Z");
+  writeState([]);
+  let expected: Turn[] = [];
+  const seen = { asked: 0, deleted: 0, filed: 0, shorter: 0 };
+
+  /** Every interaction expected is kept once, at its cost, and none of a month
+   *  before the period in force. */
+  const check = (step: string): void => {
+    const { turns, dailyCost, retention } = readState();
+    const inForce = retention?.days ?? 0;
+    assert.ok(inForce >= (period.days ?? 0), `${step}: ${inForce} in force`);
+    const first = firstMonthKept(inForce, nowMs);
+    const before = expected.length;
+    expected = expected.filter((t) => utcMonthKey(t.lastMs) >= first);
+    seen.deleted += before - expected.length;
+    const inFiles = months().flatMap(filed);
+    seen.filed = Math.max(seen.filed, inFiles.length);
+    const all = [...inFiles, ...turns];
+    assert.deepEqual(ids(all).sort(), ids(expected).sort(), step);
+    assert.deepEqual(dailyCost, costOf(expected), step);
+  };
+
+  for (let step = 0; step < 90; step++) {
+    // Up to three weeks go by, with interactions all along.
+    const span = (1 + next(21)) * DAY_MS;
+    const fresh = Array.from({ length: next(160) }, (_, i) =>
+      turn(`${step}-${i}`, nowMs + next(span)),
+    ).sort((a, b) => a.lastMs - b.lastMs);
+    nowMs += span;
+    expected.push(...fresh);
+    const { turns, dailyCost, ...rest } = readState();
+    const costs = costOf(fresh);
+    for (const [day, usd] of Object.entries(dailyCost ?? {})) {
+      costs[day] = (costs[day] ?? 0) + usd;
+    }
+    writeState([...turns, ...fresh], { ...rest, dailyCost: costs });
+
+    // The setting changes now and then, and a window takes the lead.
+    if (next(3) === 0) period.days = settings[next(settings.length)];
+    const asked = period.asked.length;
+    const leader = await lead(period);
+    check(`step ${step}, at ${period.days}`);
+    if (period.asked.length > asked) {
+      seen.asked += 1;
+      const answer = (["delete", "keep", undefined] as const)[next(3)];
+      await period.answer(answer);
+      check(`step ${step}, at ${period.days}, answered ${answer}`);
+      if (answer === "delete") seen.shorter += 1;
+    }
+    leader.dispose();
+  }
+  // It went through all of it.
+  for (const [what, count] of Object.entries(seen)) assert.ok(count > 0, what);
 });
 
 test("the question names both periods, the months that would go, and that they are gone for good", () => {
