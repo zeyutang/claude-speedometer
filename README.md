@@ -87,7 +87,7 @@ For what you are actually billed, see the [Claude Console](https://platform.clau
 ## How Long History Is Kept
 
 The extension keeps its history for as long as Claude Code keeps its transcripts, with no limit of its own.
-That is 30 days, unless `cleanupPeriodDays` says otherwise in `~/.claude/settings.json` or in your organization's managed settings files.
+That is 30 days, unless `cleanupPeriodDays` says otherwise in `~/.claude/settings.json` or in your organization's managed settings.
 The stats tab says which period applies.
 
 - **History goes by whole months.**
@@ -97,6 +97,8 @@ The stats tab says which period applies.
   **Keep** goes on with the longer period, and **Delete** applies the shorter one.
 - **The stats tab goes back up to a year.**
   To fill all of it, set `cleanupPeriodDays` to 365 or more, which keeps Claude Code's transcripts for as long too.
+- **On Windows, a period that your organization sets in the registry is not seen.**
+  Set the same `cleanupPeriodDays` in your own settings for the extension to follow it.
 - **Older interactions are in files you can read.**
   Those beyond the latest 1,000 are in `~/.claude-speedometer/history/`, in a file of JSON lines for each month.
 

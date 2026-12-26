@@ -18,6 +18,7 @@ const { cleanupPeriodDays } =
   require("../claudeSettings") as typeof import("../claudeSettings");
 
 const USER = path.join(HOME, ".claude", "settings.json");
+const DELIVERED = path.join(HOME, ".claude", "remote-settings.json");
 const MANAGED = path.join(HOME, "managed");
 const MANAGED_FILE = path.join(MANAGED, "managed-settings.json");
 const DROP_INS = path.join(MANAGED, "managed-settings.d");
@@ -28,7 +29,8 @@ function write(file: string, content: unknown): void {
   fs.writeFileSync(file, text);
 }
 const days = (n: unknown): unknown => ({ cleanupPeriodDays: n });
-const period = (): number | undefined => cleanupPeriodDays(MANAGED);
+const period = (...policies: string[]): number | undefined =>
+  cleanupPeriodDays(MANAGED, policies);
 
 afterEach(() => {
   for (const dir of [path.dirname(USER), MANAGED]) {
@@ -87,6 +89,57 @@ test("a settings file that is there and cannot be read is not a missing one", ()
   write(DROP_INS, "a file in place of the folder");
   assert.equal(period(), undefined, "drop-ins that cannot be listed");
 });
+
+test("settings delivered from a server go over the managed files", () => {
+  write(USER, days(90));
+  write(MANAGED_FILE, days(400));
+  // Claude Code's copy of them, which is empty where none are delivered.
+  write(DELIVERED, {});
+  assert.equal(period(), 400);
+  write(DELIVERED, days(200));
+  assert.equal(period(), 200);
+  // Delivering any others, they stand alone, so that the period is the user's.
+  write(DELIVERED, { model: "opus" });
+  assert.equal(period(), 90);
+  write(DELIVERED, { wslInheritsWindowsSettings: true });
+  assert.equal(period(), 400, "none that count");
+  // Unless they say to merge what is below them.
+  write(DELIVERED, { model: "opus", managedSourcesBehavior: "merge" });
+  assert.equal(period(), 400);
+  write(DELIVERED, { managedSourcesBehavior: "merge", ...Object(days(7)) });
+  assert.equal(period(), 7);
+  write(DELIVERED, "{");
+  assert.equal(period(), undefined, "not to be told, rather than not there");
+});
+
+test(
+  "a Mac's policies go between those and the managed files, the user's first",
+  { skip: process.platform !== "darwin" },
+  () => {
+    const [mine, device] = ["mine", "device"].map((name) =>
+      path.join(MANAGED, name, "com.anthropic.claudecode.plist"),
+    );
+    /** Write a policy as device management does, in a binary format. */
+    const install = (file: string, content: unknown): void => {
+      write(file, content);
+      execFileSync("/usr/bin/plutil", ["-convert", "binary1", file]);
+    };
+    write(USER, days(90));
+    write(MANAGED_FILE, days(400));
+    assert.equal(period(mine, device), 400);
+    install(device, days(300));
+    assert.equal(period(mine, device), 300);
+    install(mine, days(200));
+    assert.equal(period(mine, device), 200);
+    install(mine, { model: "opus" });
+    assert.equal(period(mine, device), 90);
+    write(DELIVERED, days(100));
+    assert.equal(period(mine, device), 100);
+    fs.unlinkSync(DELIVERED);
+    write(mine, "no policy");
+    assert.equal(period(mine, device), undefined);
+  },
+);
 
 test("settings and transcripts are where CLAUDE_CONFIG_DIR moves them", () => {
   const moved = path.join(HOME, "work");
