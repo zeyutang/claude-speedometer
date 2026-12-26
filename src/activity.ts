@@ -52,6 +52,8 @@ export interface WorkspaceActivity {
 }
 
 export interface Activity {
+  /** All that ran in the year, in no order. */
+  turns: ListedTurn[];
   /** From a Sunday to today. */
   days: ActivityDay[];
   /** In no order. */
@@ -87,7 +89,8 @@ export function activityOf(
   const workspaces = new Map<string, WorkspaceActivity>();
   const bounds = windowBounds(nowMs, "local");
   const counted = new Map<number, number>(); // USD by UTC day, from the epoch
-  for (const t of store.getTurns(starts[0])) {
+  const turns = store.getTurns(starts[0]);
+  for (const t of turns) {
     const cost = bankedCost(t);
     const usd = cost.state === "unpriced" ? 0 : cost.usd;
     const unpriced = isUnpriced(t, cost);
@@ -132,6 +135,7 @@ export function activityOf(
     unplacedUsd += gap;
   }
   return {
+    turns,
     days,
     workspaces: [...workspaces.values()],
     unplaced: unplacedOf(totals, [...workspaces.values()], unplacedUsd),

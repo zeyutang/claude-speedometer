@@ -57,7 +57,8 @@ If you already export Claude Code's telemetry to a collector of your own, these 
 - **Activity** shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
   Darker means more, compared with your other days, and hovering a day shows its count and cost.
 - **Workspaces** are the folders your sessions run in, each with its costs.
-  The one open in the window comes first with its interactions listed below, and clicking another lists that one's.
+  Click one to see its interactions.
+  Click it again to see those of all workspaces.
 
 The stats cover every Claude Code session on your machine, and can [count your other machines](#counting-other-machines) too.
 The tables shorten what they show, so hover a cell for its full value.

@@ -2,6 +2,7 @@ import { randomBytes } from "crypto";
 import * as fs from "fs";
 import * as vscode from "vscode";
 import {
+  Activity,
   WorkspaceActivity,
   WorkspaceCosts,
   activityOf,
@@ -132,22 +133,30 @@ const LIST_COLUMNS: Column[] = [
   { head: "Cost", num: true, width: 62 + ROW_INSET },
 ];
 
-// The least width that Workspace keeps, which holds a name of some two dozen
-// characters, and that Model | Effort does, which holds its header and a dozen
-// characters, their gutters included. Where the window cannot spare it and the
-// widths set for the columns that always show, a table stops narrowing and
-// scrolls sideways within its box instead.
+// Those of all workspaces' interactions, which say which one each ran in. It and
+// Model | Effort split what the others leave.
+const ALL_COLUMNS: Column[] = [
+  LIST_COLUMNS[0],
+  { head: "Workspace" },
+  ...LIST_COLUMNS.slice(1),
+];
+
+// The least width that Workspace keeps in the table of workspaces, which holds a
+// name of some two dozen characters, and that a column of free text does in the
+// list, which holds its header and a dozen characters, gutters included. Where
+// the window cannot spare it and the widths set for the columns that always
+// show, a table stops narrowing and scrolls sideways within its box instead.
 const WORKSPACE_MIN_WIDTH = 160;
-const MODEL_MIN_WIDTH = 92;
+const FREE_MIN_WIDTH = 92;
 
-// The least width that Model | Effort keeps while the wide columns show, its
-// gutter included, which holds a model label such as "claude-sonnet-5-5 |
+// The least width that a column of free text keeps while the wide columns show,
+// its gutter included, which holds a model label such as "claude-sonnet-5-5 |
 // medium" (163px) whole. The wide columns repeat what Input's hover gives, and
-// the whole session what its own does, so they take only the width that it can
-// spare beyond this.
-const MODEL_WIDE_WIDTH = 176;
+// the whole session what its own does, so they take only the width that the
+// free text can spare beyond this.
+const FREE_WIDE_WIDTH = 176;
 
-/** What a table takes across, in px, with `free` for its column of free text. */
+/** What a table takes across, in px, with `free` for a column of free text. */
 function widthOf(columns: Column[], free: number): number {
   return columns.reduce((sum, c) => sum + (c.width ?? free), 0);
 }
@@ -180,17 +189,18 @@ function tableHead(columns: Column[]): string {
 }
 const WORKSPACES_HEAD = tableHead(WORKSPACE_COLUMNS);
 const LIST_HEAD = tableHead(LIST_COLUMNS);
+const ALL_HEAD = tableHead(ALL_COLUMNS);
 
 /** The styles that go by the widths of a list's columns: its least width, below
  *  which it scrolls sideways, and the widths of its box from which it shows its
  *  wide columns too, and then the whole of what it shortens otherwise. */
 function listCss(name: string, columns: Column[]): string {
   const least = columns.filter((c) => !c.wide);
-  const wide = widthOf(columns, MODEL_WIDE_WIDTH);
+  const wide = widthOf(columns, FREE_WIDE_WIDTH);
   const full = Math.max(...columns.map((c) => c.full ?? 0));
   const added = columns.find((c) => c.full)?.width ?? 0;
   return `
-  .${name} { min-width: ${widthOf(least, MODEL_MIN_WIDTH)}px; }
+  .${name} { min-width: ${widthOf(least, FREE_MIN_WIDTH)}px; }
   @container (min-width: ${wide}px) {
     .${name} col.wide { display: table-column; }
     .${name} th.wide, .${name} td.wide { display: table-cell; }
@@ -208,7 +218,7 @@ interface ShownWorkspace extends WorkspaceActivity {
   open: boolean;
 }
 
-/** What the page sends: that it has loaded, the workspace picked in the table,
+/** What the page sends: that it has loaded, the workspace clicked in the table,
  *  by its path, or that older interactions were asked for. */
 interface PageMessage {
   type?: "ready" | "workspace" | "older";
@@ -221,9 +231,10 @@ export class StatsPanel {
   // The body the page last received, so a redraw that changes nothing sends
   // nothing.
   private shown: string | undefined;
-  // The workspace whose interactions are listed, by its path, whether it was
-  // picked on the page, and how many of its interactions the list goes back.
-  private listed: { path?: string; picked: boolean; rows: number } = {
+  // The workspace whose interactions are listed, by its path, or null for those
+  // of all, whether that was picked on the page, and how many interactions the
+  // list goes back.
+  private listed: { path?: string | null; picked: boolean; rows: number } = {
     picked: false,
     rows: LIST_ROWS,
   };
@@ -293,12 +304,12 @@ export class StatsPanel {
     this.redraw();
   }
 
-  /** List the interactions of the workspace picked on the page, by its path. */
+  /** List the interactions of the workspace clicked on the page, by its path, or
+   *  those of all once it is clicked again. */
   private pick(workspace: unknown): void {
     if (typeof workspace !== "string") return;
-    const same = workspace === this.listed.path;
-    const rows = same ? this.listed.rows : LIST_ROWS;
-    this.listed = { path: workspace, picked: true, rows };
+    const path = workspace === this.listed.path ? null : workspace;
+    this.listed = { path, picked: true, rows: LIST_ROWS };
     this.redraw();
   }
 
@@ -373,7 +384,7 @@ export class StatsPanel {
       local: this.store.getCosts(now, "local"),
       utc: this.store.getCosts(now, "utc"),
     };
-    const { days, workspaces, unplaced } = activityOf(
+    const activity = activityOf(
       this.store,
       addWindows(cost.local.map((part) => part.windows)),
       now,
@@ -391,41 +402,49 @@ export class StatsPanel {
         <hr />
         <div class="activity">
           <div class="heading"><h3>Activity</h3>${kept ? keptNote(kept) : ""}</div>
-          ${heatMap(days, kept)}
+          ${heatMap(activity.days, kept)}
         </div>
       </div>
 
       <hr />
       <h3>Workspaces</h3>
-      ${this.renderWorkspaces(arrange(workspaces), unplaced, now)}
+      ${this.renderWorkspaces(activity, now)}
       <p class="muted note">An interaction is one prompt's API calls to one
       model, so a helper call on another model, such as the Haiku call that
       names a session, counts as its own. Those of every Claude Code session in
       the past year count here, whichever model or provider they ran on, for as
       long as Claude Code keeps its transcripts. A workspace is the folder a
-      session runs in. Input adds up the prompt each of an interaction's calls
-      sent, cache reads and writes included, with the breakdown on hover, and in
-      columns of its own once the tab is wide enough. Request Time adds up how
-      long each call took. Cost totals accrue from when telemetry was enabled.
-      Days start at midnight in your time zone, or at midnight UTC in the column
-      that says so, and weeks on Sunday. Interactions Claude Code cannot price
-      are costed from configured rates, and hovering such a cost says where its
-      figure came from. One with no rate reads "unpriced", and any total that
-      includes it is marked \u2265.</p>`;
+      session runs in. Click one for its interactions, and again for those of
+      all. Input adds up the prompt each of an interaction's calls sent, cache
+      reads and writes included, with the breakdown on hover, and in columns of
+      its own once the tab is wide enough. Request Time adds up how long each
+      call took. Cost totals accrue from when telemetry was enabled. Days start
+      at midnight in your time zone, or at midnight UTC in the column that says
+      so, and weeks on Sunday. Interactions Claude Code cannot price are costed
+      from configured rates, and hovering such a cost says where its figure came
+      from. One with no rate reads "unpriced", and any total that includes it is
+      marked \u2265.</p>`;
   }
 
-  /** The table of workspaces, and the list of one's interactions below it. */
-  private renderWorkspaces(
-    workspaces: ShownWorkspace[],
-    unplaced: WorkspaceCosts | undefined,
-    now: number,
-  ): string {
-    const listed = this.choose(workspaces);
-    if (!listed)
+  /** The table of workspaces, and below it the interactions of one, or of all. */
+  private renderWorkspaces(activity: Activity, now: number): string {
+    const workspaces = arrange(activity.workspaces);
+    if (workspaces.length === 0) {
       return `<p class="muted">No interactions in the past year.</p>`;
+    }
+    const { unplaced } = activity;
+    const listed = this.choose(workspaces);
+    const turns = listed?.turns ?? activity.turns;
+    const all = listed?.count ?? workspaces.reduce((n, w) => n + w.count, 0);
+    const interactions = selectRecent(turns, this.listed.rows);
+    const older = all - interactions.length;
     const prices = this.billing.prices();
-    const interactions = selectRecent(listed.turns, this.listed.rows);
-    const older = listed.count - interactions.length;
+    const names = listed
+      ? undefined
+      : new Map(workspaces.map((w) => [w.path, w.name]));
+    // Another list is another element to the page, and so starts at its top. No
+    // path is only a star.
+    const id = escapeHtml(listed?.path ?? "*");
     return `<div class="table-scroll workspaces-scroll">
         <table class="rows workspaces">
           ${WORKSPACES_HEAD}
@@ -435,12 +454,12 @@ export class StatsPanel {
         </table>
       </div>
 
-      <h3 class="of">Interactions in <span>${escapeHtml(listed.name)}</span></h3>
-      <div class="table-scroll list-scroll" data-key="${escapeHtml(listed.path)}">
-        <table class="rows list">
-          ${LIST_HEAD}
+      <h3 class="of">Interactions in <span>${escapeHtml(listed?.name ?? "all workspaces")}</span></h3>
+      <div class="table-scroll list-scroll" data-key="${id}">
+        <table class="rows list ${listed ? "of-one" : "of-all"}">
+          ${listed ? LIST_HEAD : ALL_HEAD}
           <tbody>${interactions
-            .map((t) => interactionRow(t, now, prices))
+            .map((t) => interactionRow(t, now, prices, names))
             .join("")}</tbody>
         </table>
         ${older > 0 ? `<button type="button" class="older" data-older>Show older interactions (${fmtInt(older)} more)</button>` : ""}
@@ -448,17 +467,19 @@ export class StatsPanel {
   }
 
   /**
-   * The workspace whose interactions to list: the one picked on the page, and
-   * until one is, the one open in this window. In a window whose folder has no
-   * interactions it stays with the one it began with, the latest at the time,
-   * rather than switch whenever another has an interaction.
+   * The workspace whose interactions to list, or undefined for all: what was
+   * picked on the page, and until anything is, the one open in this window. In a
+   * window whose folder has no interactions it stays with the one it began with,
+   * the latest at the time, rather than switch whenever another has an
+   * interaction.
    */
   private choose(workspaces: ShownWorkspace[]): ShownWorkspace | undefined {
+    if (this.listed.path === null) return undefined;
     const before = workspaces.find((w) => w.path === this.listed.path);
     if (before && (this.listed.picked || before.open)) return before;
     const next = workspaces.find((w) => w.open) ?? before ?? workspaces[0];
     if (next !== before) {
-      this.listed = { path: next?.path, picked: false, rows: LIST_ROWS };
+      this.listed = { path: next.path, picked: false, rows: LIST_ROWS };
     }
     return next;
   }
@@ -515,12 +536,14 @@ function windowFolders(): string[] {
  *  it was last active, how many interactions it had, and what they cost. */
 function workspaceRow(w: ShownWorkspace, listed: boolean): string {
   const key = escapeHtml(w.path);
-  const hover = [w.path || UNKNOWN_WORKSPACE, machinesOf(w.turns)]
-    .filter(Boolean)
-    .join("\n");
+  const hover = [
+    w.path || UNKNOWN_WORKSPACE,
+    machinesOf(w.turns),
+    listed && "Click again for the interactions of all workspaces.",
+  ];
   const open = w.open ? `<span class="here">this window</span>` : "";
   return `<tr data-key="${key}" data-workspace="${key}"${listed ? ` class="listed"` : ""}>
-          <td${tip(hover)}><div class="workspace"><button type="button" aria-pressed="${listed}">${escapeHtml(w.name)}</button>${open}<span class="in">${escapeHtml(fmtPath(parentOf(w.path)))}</span></div></td>
+          <td${tip(hover.filter(Boolean).join("\n"))}><div class="workspace"><button type="button" aria-pressed="${listed}">${escapeHtml(w.name)}</button>${open}<span class="in">${escapeHtml(fmtPath(parentOf(w.path)))}</span></div></td>
           <td${tip(fmtTimestamp(w.lastMs))}>${fmtTimestampShort(w.lastMs)}</td>
           <td class="num">${fmtInt(w.count)}</td>
           ${costCells(w.costs)}
@@ -565,17 +588,24 @@ function machinesOf(turns: readonly ListedTurn[]): string {
   return `On ${new Intl.ListFormat("en").format(names)}`;
 }
 
-/** An interaction's row in the list. */
+/** An interaction's row in the list, with its workspace's name among those of all
+ *  workspaces, given as `names` by path. */
 function interactionRow(
   t: ListedTurn,
   now: number,
   prices: PriceTable,
+  names?: Map<string, string>,
 ): string {
   // An interaction of another machine's costs what it was counted at there, and
   // one filed with its month what it was counted at then, as their parts of the
   // totals do.
   const v = viewOf(t, now, t.machine || t.filed ? undefined : prices);
   const machine = t.machine && `On ${t.machine}`;
+  const path = t.workspace ?? "";
+  const pathTip = [path || UNKNOWN_WORKSPACE, machine].filter(Boolean);
+  const workspace = names
+    ? `<td${tip(pathTip.join("\n"))}>${escapeHtml(names.get(path) ?? "-")}</td>`
+    : "";
   // Session column reads e.g. "3f0c6b1e", the start of the id, and the rest of it
   // too in a table wide enough.
   const id = v.sessionId ?? "";
@@ -601,7 +631,7 @@ function interactionRow(
   // makes the NUL separators safe in an attribute.
   const key = encodeURIComponent(rowKey(t));
   return `<tr data-key="${key}">
-          <td${tip(fmtTimestamp(v.lastMs))}>${fmtTimestampShort(v.lastMs)}</td>
+          <td${tip(fmtTimestamp(v.lastMs))}>${fmtTimestampShort(v.lastMs)}</td>${workspace}
           <td class="session"${sessionTip ? tip(sessionTip) : ""}>${session}</td>
           <td${tip(modelDetail(v))}>${escapeHtml(model)}</td>
           <td class="num"${tip(inputBreakdown(v))}>${input}</td>
@@ -872,7 +902,7 @@ function newNonce(): string {
 // rows keep the shade they had. The list of another workspace is another
 // element, and so starts at its top.
 //
-// It tells the extension which workspace is picked, and when older interactions
+// It tells the extension which workspace is clicked, and when older interactions
 // are asked for, and shows either once the body that comes back has it.
 //
 // It draws the tooltips itself rather than leaving them to native titles,
@@ -1058,8 +1088,8 @@ const PAGE_SCRIPT = `(() => {
     if (!e.relatedTarget) hide();
   });
   document.addEventListener("mousedown", hide);
-  // A row is picked by a click anywhere on it, and by its name's button with the
-  // keyboard, which clicks it.
+  // A workspace's row takes a click anywhere on it, and one by the keyboard on
+  // its name's button.
   document.addEventListener("click", (e) => {
     const row = e.target.closest("[data-workspace]");
     if (row) vscode.postMessage({ type: "workspace", path: row.dataset.workspace });
@@ -1193,16 +1223,16 @@ ${HEAT_MAP_CSS}
      The page script holds the rows in view in place as rows arrive, which
      the browser's own scroll anchoring does not do for this table. */
   .list-scroll { flex: 1 1 0px; min-height: 114px; overflow-anchor: none; }
-  /* As wide as the window, the column of free text taking what the others
-     leave, down to the least width that it keeps (see WORKSPACE_MIN_WIDTH and
-     MODEL_MIN_WIDTH), below which the table scrolls sideways within its box. */
+  /* As wide as the window, the columns of free text taking what the others
+     leave, down to the least width that they keep (see WORKSPACE_MIN_WIDTH and
+     FREE_MIN_WIDTH), below which the table scrolls sideways within its box. */
   table.rows { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
   .workspaces { min-width: ${widthOf(WORKSPACE_COLUMNS, WORKSPACE_MIN_WIDTH)}px; }
-  /* The wide columns show only where every column fits with Model | Effort
-     keeping MODEL_WIDE_WIDTH, a column and its cells hiding together so that no
+  /* The wide columns show only where every column fits with those of free text
+     keeping FREE_WIDE_WIDTH, a column and its cells hiding together so that no
      cell shifts into another's column. */
   .list .wide, .list .rest { display: none; }
-${listCss("list", LIST_COLUMNS)}
+${listCss("of-one", LIST_COLUMNS)}${listCss("of-all", ALL_COLUMNS)}
   /* A click takes the whole id, for claude --resume. */
   .session { user-select: all; }
   /* Rows scroll under the header, so it takes the editor background that VS

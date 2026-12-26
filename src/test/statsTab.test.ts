@@ -169,7 +169,7 @@ test("the list has the workspace open in the window, until another is picked", (
   tab.send({ type: "workspace", path: "" });
   assert.deepEqual(listed(tab), ["c1"]);
 
-  // Nothing the page could send that it does not changes that.
+  // Nothing else that a page could send changes that.
   for (const path of [undefined, 1, null, {}]) {
     tab.send({ type: "workspace", path });
   }
@@ -179,6 +179,44 @@ test("the list has the workspace open in the window, until another is picked", (
   // One that has gone gives way to the window's own.
   store.write(snapshot(turns.slice(0, 3)));
   assert.deepEqual(listed(tab), ["a2"]);
+});
+
+test("a second click on a workspace lists the interactions of all", () => {
+  setFolders("/src/a");
+  const turns = [turn("a", "/src/a", 3), turn("b", "/src/x/b", 2)];
+  const { store, tab } = openTab([...turns, turn("c", undefined, 1)]);
+  const heads = (): string[] =>
+    [...body(tab).matchAll(/<th(?: class="num")?>([^<]*)</g)].map(([, h]) => h);
+  assert.deepEqual(workspaces(tab)[0], "* /src/a");
+  assert.match(body(tab), /Click again for the interactions of all workspaces/);
+  assert.equal(heads().filter((head) => head === "Workspace").length, 1);
+
+  // The one it began with counts as clicked once.
+  tab.send({ type: "workspace", path: "/src/a" });
+  assert.deepEqual(workspaces(tab), ["/src/a", "/src/x/b", ""]);
+  assert.deepEqual(listed(tab), ["c", "b", "a"]);
+  assert.match(body(tab), /Interactions in <span>all workspaces<\/span>/);
+  assert.doesNotMatch(body(tab), /Click again/);
+  // Each says which workspace it ran in, in a column of its own.
+  assert.equal(heads().filter((head) => head === "Workspace").length, 2);
+  const names = [
+    ...body(tab).matchAll(/<tr data-key="\w%00.*?<\/td>\s*<td[^>]*>([^<]*)</gs),
+  ];
+  assert.deepEqual(
+    names.map(([, name]) => name),
+    ["Unknown", "b", "a"],
+  );
+
+  // It stays with all as they go on, until one is clicked.
+  nowMs += 60_000;
+  store.write(snapshot([turn("a2", "/src/a", 0), ...turns]));
+  assert.deepEqual(listed(tab), ["a2", "b", "a"]);
+  tab.send({ type: "workspace", path: "/src/x/b" });
+  assert.deepEqual(listed(tab), ["b"]);
+  tab.send({ type: "workspace", path: "/src/x/b" });
+  assert.deepEqual(listed(tab), ["a2", "b", "a"]);
+  // A tab opened again begins with the window's own.
+  assert.deepEqual(listed(openTab(turns).tab), ["a"]);
 });
 
 test("the list stays where it is in a window with none of the workspaces open", () => {
@@ -263,13 +301,15 @@ test("older interactions are listed when asked for", () => {
   assert.deepEqual(count(), [200, "230"]);
   tab.send({ type: "older" });
   assert.deepEqual(count(), [400, "30"]);
-  // Picking the one listed changes nothing, and another starts over.
-  tab.send({ type: "workspace", path: "/src/a" });
-  assert.deepEqual(count(), [400, "30"]);
   tab.send({ type: "older" });
   assert.deepEqual(count(), [430, undefined]);
+  // Any other list starts over, that of all workspaces included.
   tab.send({ type: "workspace", path: "/src/b" });
   assert.deepEqual(count(), [20, undefined]);
+  tab.send({ type: "workspace", path: "/src/b" });
+  assert.deepEqual(count(), [200, "250"]);
+  tab.send({ type: "older" });
+  assert.deepEqual(count(), [400, "50"]);
   tab.send({ type: "workspace", path: "/src/a" });
   assert.deepEqual(count(), [200, "230"]);
 });
@@ -277,7 +317,6 @@ test("older interactions are listed when asked for", () => {
 test("a redraw with nothing new sends the page nothing", () => {
   const { store, tab } = openTab([turn("a", "/src/a", 200)]);
   store.emit("update");
-  tab.send({ type: "workspace", path: "/src/a" });
   assert.equal(tab.posted.length, 0);
   // Unless it has just loaded.
   tab.send({ type: "ready" });
@@ -338,8 +377,13 @@ test("a workspace's name is only text, whatever is in it", () => {
     body(tab),
     /Interactions in <span>&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;&amp;'<\/span>/,
   );
+  tab.send({ type: "workspace", path: "/src/b" });
   tab.send({ type: "workspace", path: nasty });
   assert.deepEqual(listed(tab), ["a"]);
+  // Among those of all workspaces too.
+  tab.send({ type: "workspace", path: nasty });
+  assert.deepEqual(listed(tab), ["a", "b"]);
+  assert.doesNotMatch(body(tab), /<img/);
 });
 
 const KEPT: KeptHistory = { days: 3_650, fromMs: Date.UTC(2016, 11) };

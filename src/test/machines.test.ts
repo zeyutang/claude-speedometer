@@ -397,7 +397,7 @@ test("the tab says whose usage is counted, how far it goes, and each one's part"
     html,
     /This machine: \$1\.00\nold-laptop: \u2265 \$1\.00\nLower bound/,
   );
-  assert.match(html, /data-tip="\/Users\/you\/src\/web-app\nOn old-laptop"/);
+  assert.match(html, /data-tip="\/Users\/you\/src\/web-app\nOn old-laptop\n/);
   assert.match(html, /<td class="session" data-tip="a\nOn old-laptop"/);
   // Costed as counted there, whatever rates this machine has.
   assert.match(

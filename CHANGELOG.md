@@ -5,9 +5,9 @@
 - The stats tab now has an Activity heat map, which shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
   Darker means more, and hovering a day shows its count and cost.
 - The stats tab now goes by workspace, with a table of what each one cost today, this week, this month, last month, and over the past year.
-  Below it are the interactions of the workspace open in the window, or of another that you click.
-  They replace the Recent interactions table, which mixed all workspaces.
-- A workspace's interactions go back up to a year, where the Recent table stopped at the latest 200 of all workspaces.
+  It opens on the workspace open in the window, and clicking another shows that one's interactions.
+  Clicking it again shows those of all workspaces, as the Recent interactions table did.
+- The list of interactions goes back up to a year, where the Recent table stopped at the latest 200.
 - A wide stats tab now shows the whole id of a session, and a narrower one shows it on hover.
 - The stats tab now says how long history is kept, and that Claude Code's `cleanupPeriodDays` setting decides it.
 - That setting now also counts where your organization delivers it from a server or, on a Mac, through device management.
