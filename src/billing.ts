@@ -1,5 +1,4 @@
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import {
@@ -21,6 +20,7 @@ import {
   readByokRecords,
   recordPrices,
 } from "./byokRecords";
+import { CLAUDE_DIR } from "./claudeDir";
 import { ProviderRelay, RELAY_TICK_MS, readRelays } from "./providerRelay";
 
 // How long a resolved answer is reused. Every input (three settings files, this
@@ -31,7 +31,7 @@ import { ProviderRelay, RELAY_TICK_MS, readRelays } from "./providerRelay";
 // same files.
 const CACHE_MS = 2000;
 
-const HOME_SETTINGS = path.join(os.homedir(), ".claude", "settings.json");
+const USER_SETTINGS = path.join(CLAUDE_DIR, "settings.json");
 
 /**
  * The exports this extension looks for on another extension in the same
@@ -251,7 +251,7 @@ export class BillingService implements BillingSource {
 
     // Later files win, matching Claude Code: the project's shared settings are
     // applied over the user's, and the project's local settings over those.
-    const files = [HOME_SETTINGS];
+    const files = [USER_SETTINGS];
     if (workspace) {
       files.push(path.join(workspace, ".claude", "settings.json"));
       files.push(path.join(workspace, ".claude", "settings.local.json"));

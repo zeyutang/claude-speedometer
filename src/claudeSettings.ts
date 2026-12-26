@@ -1,13 +1,13 @@
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
+import { CLAUDE_DIR } from "./claudeDir";
 
 export interface TelemetryEnv {
   port: number;
   exportIntervalMs: number;
 }
 
-const SETTINGS_PATH = path.join(os.homedir(), ".claude", "settings.json");
+const SETTINGS_PATH = path.join(CLAUDE_DIR, "settings.json");
 
 // Where Claude Code looks for the settings files an organization manages.
 const MANAGED_DIR =

@@ -16,6 +16,7 @@ import { CostWindows, Snapshot, Turn, selectRecent } from "../types";
 // load, so they load only once it is a scratch one.
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "speedometer-machines-"));
 process.env.HOME = HOME;
+delete process.env.CLAUDE_CONFIG_DIR;
 after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 const drawn = installVscodeStub();
 const { Aggregator } =

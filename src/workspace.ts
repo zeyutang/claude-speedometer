@@ -1,8 +1,8 @@
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
+import { CLAUDE_DIR } from "./claudeDir";
 
-const PROJECTS_DIR = path.join(os.homedir(), ".claude", "projects");
+const PROJECTS_DIR = path.join(CLAUDE_DIR, "projects");
 // Claude Code files a session's transcript under a folder named after the
 // directory the session runs from: every character outside [a-zA-Z0-9] becomes
 // "-", and a name longer than this is cut to it and suffixed with "-" and a

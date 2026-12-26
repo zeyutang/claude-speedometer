@@ -11,6 +11,7 @@ import {
   settingsPath,
   TelemetryEnv,
 } from "./claudeSettings";
+import { fmtPath } from "./format";
 import { PeriodSource, questionText } from "./retention";
 
 const DONT_ASK_KEY = "claudeSpeedometer.dontAskConfigure";
@@ -161,9 +162,10 @@ async function promptToConfigure(
   context: vscode.ExtensionContext,
   cfg: TelemetryEnv
 ): Promise<void> {
+  const file = fmtPath(settingsPath());
   const choice = await vscode.window.showInformationMessage(
     "Claude Speedometer: enable telemetry so this extension can read interaction stats? " +
-      "This adds an `env` block to ~/.claude/settings.json (Claude Code must be restarted afterward).",
+      `This adds an \`env\` block to ${file} (Claude Code must be restarted afterward).`,
     "Configure",
     "Not now",
     "Don't ask again"

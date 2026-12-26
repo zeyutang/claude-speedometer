@@ -3,6 +3,7 @@
 
 import { after, afterEach, test } from "node:test";
 import * as assert from "node:assert/strict";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -11,6 +12,7 @@ import { firstMonthKept } from "../retention";
 // The user's settings are under a home directory fixed when the module loads.
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "speedometer-period-"));
 process.env.HOME = HOME;
+delete process.env.CLAUDE_CONFIG_DIR;
 after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 const { cleanupPeriodDays } =
   require("../claudeSettings") as typeof import("../claudeSettings");
@@ -84,6 +86,28 @@ test("a settings file that is there and cannot be read is not a missing one", ()
   fs.unlinkSync(USER);
   write(DROP_INS, "a file in place of the folder");
   assert.equal(period(), undefined, "drop-ins that cannot be listed");
+});
+
+test("settings and transcripts are where CLAUDE_CONFIG_DIR moves them", () => {
+  const moved = path.join(HOME, "work");
+  write(USER, days(90));
+  write(path.join(moved, "settings.json"), days(400));
+  const cwd = "/src/app";
+  write(path.join(moved, "projects", "-src-app", "s1.jsonl"), { cwd });
+  const load = (name: string): string =>
+    `require(${JSON.stringify(path.join(__dirname, "..", name))})`;
+  const script =
+    `console.log(${load("claudeSettings")}.cleanupPeriodDays("${MANAGED}", []),` +
+    ` ${load("workspace")}.resolveWorkspace("s1", "p1"))`;
+  const seen = (dir: string): string =>
+    execFileSync(process.execPath, ["-e", script], {
+      encoding: "utf8",
+      env: { ...process.env, CLAUDE_CONFIG_DIR: dir },
+    }).trim();
+  assert.equal(seen(moved), "400 /src/app");
+  // Not a full path, which leaves the user's where they are.
+  assert.equal(seen("~/work"), "90 undefined");
+  assert.equal(seen(""), "90 undefined");
 });
 
 /** The first month kept at `iso` in a time zone. */

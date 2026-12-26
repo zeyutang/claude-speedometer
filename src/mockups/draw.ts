@@ -17,7 +17,7 @@ export interface Displays {
 
 /** Draw everything the pictures show, at the sample's time and place whatever
  *  the machine's own: the extension reads the clock, the time zone, the home
- *  directory and one environment variable, which are the sample's until this
+ *  directory and two environment variables, which are the sample's until this
  *  is done. */
 export async function drawDisplays(): Promise<Displays> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "speedometer-mockups-"));
@@ -27,6 +27,7 @@ export async function drawDisplays(): Promise<Displays> {
     USERPROFILE: home,
     TZ: ZONE,
     ANTHROPIC_BASE_URL: undefined,
+    CLAUDE_CONFIG_DIR: undefined,
   });
   try {
     writeHome(home);

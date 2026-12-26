@@ -1,3 +1,5 @@
+import * as os from "os";
+import * as path from "path";
 import { PricedCost } from "./pricing";
 import { CostWindow } from "./types";
 
@@ -120,6 +122,14 @@ export function fmtLocalZone(ms: number): string {
   // Intl writes an offset from GMT, where the stats tab names its other column
   // UTC.
   return name?.value.replace(/^GMT(?=[+-])/, "UTC") ?? "-";
+}
+
+/** A path as shown in the UI, from the home directory where it is inside it. */
+export function fmtPath(p: string): string {
+  const home = os.homedir();
+  return p === home || p.startsWith(home + path.sep)
+    ? `~${p.slice(home.length)}`
+    : p;
 }
 
 /** A base URL as shown in the UI: the scheme carries no information here and
