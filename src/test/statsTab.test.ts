@@ -314,6 +314,22 @@ test("an interaction from its month's file keeps the cost it was filed at", () =
   assert.doesNotMatch(body(tab), /Cost only/);
 });
 
+test("a session shows the start of its id, with the rest there for a wide table", () => {
+  const id = "0f3380e5-7865-4da0-8dc9-f290bc17eae1";
+  const { tab } = openTab([
+    turn("a", "/src/a", 1, { sessionId: id }),
+    turn("b", "/src/a", 2),
+  ]);
+  assert.match(
+    body(tab),
+    new RegExp(
+      `<td class="session" data-tip="${id}"[^>]*>0f3380e5` +
+        `<span class="rest">${id.slice(8)}</span></td>`,
+    ),
+  );
+  assert.match(body(tab), /<td class="session">-<\/td>/);
+});
+
 test("a workspace's name is only text, whatever is in it", () => {
   const nasty = `/src/<img src=x onerror="alert(1)">&'`;
   const { tab } = openTab([turn("a", nasty, 1), turn("b", "/src/b", 2)]);

@@ -68,13 +68,15 @@ const LIST_ROWS = 200;
 
 /** One column of a table: (1) its header, (2) whether it holds a figure, which
  *  right-aligns it, (3) its width in px, which a column of free text leaves out
- *  so as to share what the others leave of the viewport, and (4) whether it
- *  shows only in a wide table. */
+ *  so as to share what the others leave of the viewport, (4) whether it shows
+ *  only in a wide table, and (5) the width it takes instead in a table wide
+ *  enough to show the whole of its text. */
 interface Column {
   head: string;
   num?: boolean;
   width?: number;
   wide?: boolean;
+  full?: number;
 }
 
 // How far the shade of a row reaches past its text on either side, in px. The
@@ -104,19 +106,20 @@ const WORKSPACE_COLUMNS: Column[] = [
   { head: "Past Year", num: true, width: 80 + ROW_INSET },
 ];
 
-// The list's columns, with their widths set the same way. The worst cases are
-// (1) the same stamp, (2) an 8-char session, (3) an input count rounded to three
-// significant figures ("28.4M"), (4) the Cache Read, Cache Write and Uncached
-// headers, which are wider than any count rounded that way below them, (5) a
-// seven-digit output count ("9,999,999"), (6) the Requests header, which is
-// wider than any four-digit count ("9,999") below it, (7) a request time under
-// ten hours ("9h 59min 59sec"), (8) a speed below 1000 ("999.99 tok/s"), and (9)
-// a cost below $10,000 ("$9,999.99"). Here Model | Effort takes what is left.
-// The wide columns split Input as its hover does, and show only where the table
-// can spare them (see LIST_WIDE_WIDTH).
+// The columns of one workspace's interactions, with their widths set the same
+// way. The worst cases are (1) the same stamp, (2) an 8-char session, or a whole
+// one of digits alone, (3) an input count rounded to three significant figures
+// ("28.4M"), (4) the Cache Read, Cache Write and Uncached headers, which are
+// wider than any count rounded that way below them, (5) a seven-digit output
+// count ("9,999,999"), (6) the Requests header, which is wider than any
+// four-digit count ("9,999") below it, (7) a request time under ten hours ("9h
+// 59min 59sec"), (8) a speed below 1000 ("999.99 tok/s"), and (9) a cost below
+// $10,000 ("$9,999.99"). Here Model | Effort takes what is left. The wide columns
+// split Input as its hover does, and show only where the table can spare them,
+// and past that the whole of the session shows too (see `listCss`).
 const LIST_COLUMNS: Column[] = [
   { head: "When (Local)", width: 106 + ROW_INSET },
-  { head: "Session", width: 74 },
+  { head: "Session", width: 74, full: 278 },
   { head: "Model | Effort" },
   { head: "Input", num: true, width: 50 },
   { head: "Cache Read", num: true, width: 82, wide: true },
@@ -139,24 +142,15 @@ const MODEL_MIN_WIDTH = 92;
 
 // The least width that Model | Effort keeps while the wide columns show, its
 // gutter included, which holds a model label such as "claude-sonnet-5-5 |
-// medium" (163px) whole. The wide columns repeat what Input's hover gives, so
-// they take only the width that it can spare beyond this.
+// medium" (163px) whole. The wide columns repeat what Input's hover gives, and
+// the whole session what its own does, so they take only the width that it can
+// spare beyond this.
 const MODEL_WIDE_WIDTH = 176;
 
 /** What a table takes across, in px, with `free` for its column of free text. */
 function widthOf(columns: Column[], free: number): number {
   return columns.reduce((sum, c) => sum + (c.width ?? free), 0);
 }
-
-// Each table's least width, below which it scrolls sideways.
-const WORKSPACES_WIDTH = widthOf(WORKSPACE_COLUMNS, WORKSPACE_MIN_WIDTH);
-const LIST_WIDTH = widthOf(
-  LIST_COLUMNS.filter((c) => !c.wide),
-  MODEL_MIN_WIDTH,
-);
-
-// The width from which the list shows its wide columns too.
-const LIST_WIDE_WIDTH = widthOf(LIST_COLUMNS, MODEL_WIDE_WIDTH);
 
 // The width from which the cost totals and the heat map sit side by side: what
 // the totals take, at most some 310px, and the heat map, with a gap between them.
@@ -171,7 +165,8 @@ function tableHead(columns: Column[]): string {
     "<colgroup>",
     ...columns.map((c) => {
       const cls = c.wide ? ' class="wide"' : "";
-      const style = c.width ? ` style="width:${c.width}px"` : "";
+      const width = c.full ? `var(--full, ${c.width}px)` : `${c.width}px`;
+      const style = c.width ? ` style="width:${width}"` : "";
       return `<col${cls}${style} />`;
     }),
     "</colgroup><thead><tr>",
@@ -185,6 +180,26 @@ function tableHead(columns: Column[]): string {
 }
 const WORKSPACES_HEAD = tableHead(WORKSPACE_COLUMNS);
 const LIST_HEAD = tableHead(LIST_COLUMNS);
+
+/** The styles that go by the widths of a list's columns: its least width, below
+ *  which it scrolls sideways, and the widths of its box from which it shows its
+ *  wide columns too, and then the whole of what it shortens otherwise. */
+function listCss(name: string, columns: Column[]): string {
+  const least = columns.filter((c) => !c.wide);
+  const wide = widthOf(columns, MODEL_WIDE_WIDTH);
+  const full = Math.max(...columns.map((c) => c.full ?? 0));
+  const added = columns.find((c) => c.full)?.width ?? 0;
+  return `
+  .${name} { min-width: ${widthOf(least, MODEL_MIN_WIDTH)}px; }
+  @container (min-width: ${wide}px) {
+    .${name} col.wide { display: table-column; }
+    .${name} th.wide, .${name} td.wide { display: table-cell; }
+  }
+  @container (min-width: ${wide + full - added}px) {
+    .${name} { --full: ${full}px; }
+    .${name} .rest { display: inline; }
+  }`;
+}
 
 /** A workspace as the tab shows it. */
 interface ShownWorkspace extends WorkspaceActivity {
@@ -560,8 +575,13 @@ function interactionRow(
   // one filed with its month what it was counted at then, as their parts of the
   // totals do.
   const v = viewOf(t, now, t.machine || t.filed ? undefined : prices);
-  const session = v.sessionId ? v.sessionId.slice(0, 8) : "-";
-  const sessionTip = t.machine ? tip(`On ${t.machine}`) : "";
+  const machine = t.machine && `On ${t.machine}`;
+  // Session column reads e.g. "3f0c6b1e", the start of the id, and the rest of it
+  // too in a table wide enough.
+  const id = v.sessionId ?? "";
+  const rest = `<span class="rest">${escapeHtml(id.slice(8))}</span>`;
+  const session = id ? escapeHtml(id.slice(0, 8)) + rest : "-";
+  const sessionTip = [id, machine].filter(Boolean).join("\n");
   // Model column reads e.g. "claude-opus-5-5 | max": the id without a vendor
   // namespace (see fmtModel) plus the lowercased effort level.
   const name = fmtModel(v.model);
@@ -582,7 +602,7 @@ function interactionRow(
   const key = encodeURIComponent(rowKey(t));
   return `<tr data-key="${key}">
           <td${tip(fmtTimestamp(v.lastMs))}>${fmtTimestampShort(v.lastMs)}</td>
-          <td${sessionTip}>${escapeHtml(session)}</td>
+          <td class="session"${sessionTip ? tip(sessionTip) : ""}>${session}</td>
           <td${tip(modelDetail(v))}>${escapeHtml(model)}</td>
           <td class="num"${tip(inputBreakdown(v))}>${input}</td>
           ${inputPartCell(v.cacheReadTokens)}
@@ -1177,16 +1197,14 @@ ${HEAT_MAP_CSS}
      leave, down to the least width that it keeps (see WORKSPACE_MIN_WIDTH and
      MODEL_MIN_WIDTH), below which the table scrolls sideways within its box. */
   table.rows { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; font-size: 12px; }
-  .workspaces { min-width: ${WORKSPACES_WIDTH}px; }
-  table.list { min-width: ${LIST_WIDTH}px; }
+  .workspaces { min-width: ${widthOf(WORKSPACE_COLUMNS, WORKSPACE_MIN_WIDTH)}px; }
   /* The wide columns show only where every column fits with Model | Effort
      keeping MODEL_WIDE_WIDTH, a column and its cells hiding together so that no
      cell shifts into another's column. */
-  table.list .wide { display: none; }
-  @container (min-width: ${LIST_WIDE_WIDTH}px) {
-    table.list col.wide { display: table-column; }
-    table.list th.wide, table.list td.wide { display: table-cell; }
-  }
+  .list .wide, .list .rest { display: none; }
+${listCss("list", LIST_COLUMNS)}
+  /* A click takes the whole id, for claude --resume. */
+  .session { user-select: all; }
   /* Rows scroll under the header, so it takes the editor background that VS
      Code shows behind the page. */
   table.rows thead { position: sticky; top: 0; z-index: 1; background: var(--vscode-editor-background); }
@@ -1205,9 +1223,9 @@ ${HEAT_MAP_CSS}
   /* Every other row of the list is shaded, in the color VS Code gives the odd
      rows of its own tables, which high contrast themes leave out. The page
      script switches which rows those are as rows arrive (see holdShades). */
-  #content:not(.shade-odd) table.list tbody tr:nth-child(even),
-  #content.shade-odd table.list tbody tr:nth-child(odd) { background: var(--vscode-tree-tableOddRowsBackground); }
-  table.list .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
+  #content:not(.shade-odd) .list tbody tr:nth-child(even),
+  #content.shade-odd .list tbody tr:nth-child(odd) { background: var(--vscode-tree-tableOddRowsBackground); }
+  .list .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
   /* A workspace's row is picked like an item of VS Code's own lists. Its height
      is set, 21px below a header of 19px, for the box to cut one in half. */
   .workspaces { line-height: 15px; }

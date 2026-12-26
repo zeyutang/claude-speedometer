@@ -8,6 +8,7 @@
   Below it are the interactions of the workspace open in the window, or of another that you click.
   They replace the Recent interactions table, which mixed all workspaces.
 - A workspace's interactions go back up to a year, where the Recent table stopped at the latest 200 of all workspaces.
+- A wide stats tab now shows the whole id of a session, and a narrower one shows it on hover.
 - The stats tab now says how long history is kept, and that Claude Code's `cleanupPeriodDays` setting decides it.
 - That setting now also counts where your organization delivers it from a server or, on a Mac, through device management.
 - Claude Code's settings and transcripts are now read from where `CLAUDE_CONFIG_DIR` moves them.

@@ -52,8 +52,8 @@ If you already export Claude Code's telemetry to a collector of your own, these 
   A request that Claude Code sends to another model along the way, such as the Haiku call that names a new session, is listed on its own.
 - **Input** adds up the whole prompt of every request, cache reads and writes included, so it can run to millions of tokens.
   Hover it for the breakdown, which a wide enough tab also shows in columns.
-- **Session** is the start of the session's id.
-  The full id, which `claude --resume` takes, is the file name of its transcript under `~/.claude/projects/`.
+- **Session** is the session's id, which `claude --resume` takes.
+  A narrower tab shows only its start, with all of it on hover.
 - **Activity** shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
   Darker means more, compared with your other days, and hovering a day shows its count and cost.
 - **Workspaces** are the folders your sessions run in, each with its costs.
