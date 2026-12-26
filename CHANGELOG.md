@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.6
 
 - The stats tab now has an Activity heat map, which shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
   Darker means more, and hovering a day shows its count and cost.
