@@ -865,7 +865,7 @@ test("hours from before the history are fainter than those without interactions"
   assert.equal(past(52 * week, { days: 3_650 }), 7 * 7 * 24);
 });
 
-test("each week by the hour is a table of its own, with every day named", () => {
+test("each week by the hour is a table of its own, with every other day named", () => {
   const { map } = hourMap(
     weeksByHour([turn("a", "/src/a", 0)], nowMs, 5),
     nowMs,
@@ -883,9 +883,12 @@ test("each week by the hour is a table of its own, with every day named", () => 
     const days = [...body.matchAll(/<th scope="row">([^<]*)<(.*?)<\/tr>/gs)];
     assert.deepEqual(
       days.map(([, day, hours]) => [day, hours.match(/<td/g)?.length]),
-      ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d) => [d, 24]),
+      ["", "Mon", "", "Wed", "", "Fri", ""].map((name) => [name, 24]),
     );
   }
+  // As in the map of the year.
+  const names = [...mapOf([1]).matchAll(/<th scope="row">([^<]*)</g)];
+  assert.equal(names.map(([, name]) => name).join(), ",Mon,,Wed,,Fri,");
 });
 
 test("an hour still to come has no square, and one is told by the local clock", () => {

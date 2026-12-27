@@ -34,9 +34,8 @@ export const WEEKS_IN_VIEW = 8;
 const HOUR = { gap: 2, least: 12, most: 20 };
 const WEEK_GAP = 16;
 
-// The names of the rows. The year has every other one, as GitHub does.
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const EVERY_OTHER_WEEKDAY = WEEKDAYS.map((day, i) => (i % 2 === 1 ? day : ""));
+// The names of the rows, every other one, as GitHub has them.
+const WEEKDAYS = ["", "Mon", "", "Wed", "", "Fri", ""];
 
 /** What the shades of both maps can go by. */
 export type Measure = "interactions" | "input" | "output" | "cost";
@@ -135,7 +134,7 @@ export function yearMap(
   const map = `<div class="heat-scroll">
           <table class="heat" style="width:${YEAR_MAP_WIDTH}px" aria-label="${MEASURES[measure].name} by day">
             <thead><tr><td></td>${monthLabels(days)}</tr></thead>
-            <tbody>${rows(EVERY_OTHER_WEEKDAY, (weekday) => days.filter((_, i) => i % 7 === weekday).map(cell))}</tbody>
+            <tbody>${rows((weekday) => days.filter((_, i) => i % 7 === weekday).map(cell))}</tbody>
           </table>
         </div>`;
   return { map, key: legend(days, ends, measure), total: total(days, measure) };
@@ -192,7 +191,7 @@ export function hourMap(
               <tr><td></td><td colspan="24">${weekLabel(week, nowMs)}</td></tr>
               <tr><td></td>${names.join("")}</tr>
             </thead>
-            <tbody>${rows(WEEKDAYS, (weekday) => cells(week, weekday))}</tbody>
+            <tbody>${rows((weekday) => cells(week, weekday))}</tbody>
           </table>
         </div>`;
   const map = `<div class="hours">${weeks.map(table).join("")}</div>`;
@@ -202,16 +201,11 @@ export function hourMap(
 }
 
 /** A map's rows, one for each day of the week, after its name. */
-function rows(
-  names: readonly string[],
-  cellsOf: (weekday: number) => string[],
-): string {
-  return names
-    .map(
-      (name, weekday) =>
-        `<tr><th scope="row">${name}</th>${cellsOf(weekday).join("")}</tr>`,
-    )
-    .join("");
+function rows(cellsOf: (weekday: number) => string[]): string {
+  return WEEKDAYS.map(
+    (name, weekday) =>
+      `<tr><th scope="row">${name}</th>${cellsOf(weekday).join("")}</tr>`,
+  ).join("");
 }
 
 /** A square, named by its hover text, having none of its own to be read out. The
