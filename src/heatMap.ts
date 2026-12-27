@@ -1,8 +1,8 @@
 // The stats tab's two heat maps. That of the past year is laid out as GitHub lays
 // out contributions, with a column for each week and a square for each of its
 // days. That by the hour keeps its rows and opens each column up into the 24
-// hours of its days, with as many weeks in view as the tab has room for. What the
-// shades go by is picked for both at once.
+// hours of its days, with as many weeks in view as the tab has room for. A square
+// is as large in either, and what the shades go by is picked for both at once.
 
 import { ActivityCell, ActivityDay, ActivityWeek, sumOf } from "./activity";
 import {
@@ -15,24 +15,27 @@ import {
 import { escapeHtml, tip } from "./html";
 import { KeptHistory } from "./retention";
 
-// The sizes of each map, in px. A square answers to the pointer along with the
+// The sizes of both maps, in px. A square answers to the pointer along with the
 // gap around it, so that running across squares does not drop the tooltip
 // between them.
-const DAY = { square: 10, gap: 3 };
+const SQUARE = 10;
+const GAP = 3;
+const STEP = SQUARE + GAP;
 const LABEL_WIDTH = 26; // "Mon" and "Wed" at the labels' 10px type
+const WEEK_GAP = 16; // between two weeks by the hour
 
 /** What the map of the year takes across with all of its 53 weeks, in px. */
-export const YEAR_MAP_WIDTH = LABEL_WIDTH + 53 * (DAY.square + DAY.gap);
+export const YEAR_MAP_WIDTH = LABEL_WIDTH + 53 * STEP;
 
-/** The most weeks by the hour in view at once, in a tab some 4,000px wide. */
-export const WEEKS_IN_VIEW = 8;
+const WEEK_WIDTH = LABEL_WIDTH + 24 * STEP;
 
-// The sizes of the map by the hour, in px, those of an hour with its gap
-// included. The weeks in view share the width of the tab evenly. Another one
-// comes into view once that would make an hour larger than the most, unless it
-// would then be smaller than the least.
-const HOUR = { gap: 2, least: 12, most: 20 };
-const WEEK_GAP = 16;
+// The least of a week by the hour that shows at the start of the row, which holds
+// the names of its days beside its dates.
+const PART_OF_WEEK = LABEL_WIDTH + 6 * STEP;
+
+/** The most weeks by the hour in view at once, the first of them in part, in a
+ *  tab some 4,000px wide. */
+export const WEEKS_IN_VIEW = 12;
 
 // The names of the rows, every other one, as GitHub has them.
 const WEEKDAYS = ["", "Mon", "", "Wed", "", "Fri", ""];
@@ -185,16 +188,21 @@ export function hourMap(
     .map((hour) => `<td colspan="3">${clock(hour).slice(0, 2)}</td>`);
   const { name } = MEASURES[measure];
   const table = (week: ActivityWeek): string =>
-    `<div class="week${week.filler ? " filler" : ""}">
+    `<div class="week">
           <table class="heat" aria-label="${name} by hour">
             <thead>
-              <tr><td></td><td colspan="24">${weekLabel(week, nowMs)}</td></tr>
+              <tr><td></td><td colspan="24"><span>${weekLabel(week, nowMs)}</span></td></tr>
               <tr><td></td>${names.join("")}</tr>
             </thead>
             <tbody>${rows((weekday) => cells(week, weekday))}</tbody>
           </table>
         </div>`;
-  const map = `<div class="hours">${weeks.map(table).join("")}</div>`;
+  const tables = (filler: boolean): string =>
+    weeks
+      .filter((week) => week.filler === filler)
+      .map(table)
+      .join("");
+  const map = `<div class="hours"><div class="fillers">${tables(true)}</div>${tables(false)}</div>`;
   // The heading starts by saying that these are interactions.
   const shown = measure === "interactions" ? "By" : `${name} by`;
   return { map, key: `${shown} the hour ${legend(all, ends, measure)}` };
@@ -418,19 +426,6 @@ const HIGH_CONTRAST_SHADES = [
 const shadesCss = (colors: readonly string[]): string =>
   colors.map((color, i) => `--shade-${i + 1}: ${color};`).join(" ");
 
-// How many weeks are in view, by the width of the tab, from the second on. Each
-// comes with the filler that may be in its place, counted from the latest.
-const widthOf = (weeks: number, hour: number): number =>
-  weeks * (LABEL_WIDTH + 24 * hour) + (weeks - 1) * WEEK_GAP;
-const WEEKS_THAT_FIT = Array.from({ length: WEEKS_IN_VIEW - 1 }, (_, i) => {
-  const weeks = i + 2;
-  const width = Math.max(
-    widthOf(weeks - 1, HOUR.most) + 1,
-    widthOf(weeks, HOUR.least),
-  );
-  return `@container (min-width: ${width}px) { .hours { --fit: ${weeks}; } .filler:nth-last-child(${weeks}) { display: block; } }`;
-});
-
 // Zero is a neutral gray, so that it reads as nothing rather than as little, and
 // a day past the history that is kept a fainter one. A high contrast theme shows
 // no gray that faint, so an outline stands for zero there, and nothing for such a
@@ -442,28 +437,28 @@ export const HEAT_MAP_CSS = `
      narrow for all the weeks shows the latest and scrolls to the others, the
      names of the rows staying in view. */
   .heat-scroll { flex: none; direction: rtl; overflow-x: auto; }
-  .heat { --square: ${DAY.square}px; --edge: ${DAY.gap / 2}px; direction: ltr; margin-right: auto; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 10px; line-height: var(--square); color: var(--vscode-descriptionForeground); }
-  .heat td, .heat th { box-sizing: border-box; height: calc(var(--square) + 2 * var(--edge)); padding: 0; font-weight: normal; text-align: left; white-space: nowrap; }
+  .heat { direction: ltr; margin-right: auto; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 10px; line-height: ${SQUARE}px; color: var(--vscode-descriptionForeground); }
+  .heat td, .heat th { box-sizing: border-box; height: ${STEP}px; padding: 0; font-weight: normal; text-align: left; white-space: nowrap; }
   .heat tr > :first-child { position: sticky; left: 0; width: ${LABEL_WIDTH}px; background: var(--vscode-editor-background); }
   /* The gap is a border that the square's color stops at. */
-  .heat tbody td { border: var(--edge) solid transparent; border-radius: calc(var(--edge) + 2px); background-clip: padding-box; }
-  .heat td[data-tip]:hover { outline: 1px solid var(--vscode-foreground); outline-offset: calc(-1 * var(--edge)); }
-  /* The weeks in view share the width evenly, and each sizes its squares by its
-     share. Fillers show only among them, so that the box scrolls to no more than
-     there is. An hour is a whole number of pixels wide, where the browser can
-     round, so that no gap comes out wider than another, and the names of the
-     days take what that leaves. */
-  .hours { --fit: 1; --week: calc((100cqw - (var(--fit) - 1) * ${WEEK_GAP}px) / var(--fit)); --share: calc((var(--week) - ${LABEL_WIDTH}px) / 24); --hour: max(${HOUR.least}px, var(--share)); display: flex; gap: ${WEEK_GAP}px; width: max-content; direction: ltr; }
-  @supports (width: round(down, 1px, 1px)) { .hours { --share: round(down, (var(--week) - ${LABEL_WIDTH}px) / 24, 1px); } }
+  .heat tbody td { border: ${GAP / 2}px solid transparent; border-radius: ${GAP / 2 + 2}px; background-clip: padding-box; }
+  .heat td[data-tip]:hover { outline: 1px solid var(--vscode-foreground); outline-offset: -${GAP / 2}px; }
+  /* The latest week ends the row, and as many before it as there is room for show,
+     the first of them in part, under names and dates that stay in view. */
+  .hours { display: flex; gap: ${WEEK_GAP}px; width: max-content; min-width: 100%; direction: ltr; }
+  /* What whole weeks leave of the tab's width shows part of another, or comes off
+     the row where that is too little to make one out. Chromium has mod() since
+     version 125. */
+  @supports (width: mod(1px, 1px)) { .hours-scroll { --rest: mod(100cqw + ${WEEK_GAP}px, ${WEEK_WIDTH + WEEK_GAP}px); width: calc(100cqw - min(var(--rest), max(0px, 999 * (${PART_OF_WEEK + WEEK_GAP}px - var(--rest))))); } }
+  .week .heat { width: 100%; }
+  .week thead span { position: sticky; left: ${LABEL_WIDTH}px; }
   /* Weeks out of view are not laid out, since doing so for a year of them makes
-     resizing the tab lag. They still take the height that they would have. */
-  .week { width: var(--week); content-visibility: auto; contain-intrinsic-height: auto calc(2 * 13px + 7 * var(--hour)); }
-  .filler { display: none; }
-  ${WEEKS_THAT_FIT.join("\n  ")}
-  .week .heat { --edge: ${HOUR.gap / 2}px; --square: calc(var(--hour) - 2 * var(--edge)); width: 100%; }
-  .week tr > :first-child { width: auto; }
-  .week td[colspan="24"] { width: calc(24 * var(--share)); }
-  .week thead td { height: 13px; line-height: 13px; }
+     resizing the tab lag. They still take the room that they would have. */
+  .week { flex: none; width: ${WEEK_WIDTH}px; content-visibility: auto; contain-intrinsic-height: ${9 * STEP}px; }
+  /* Those before the first interaction take what the others leave of the row, and
+     are cut off there, so that the box scrolls to no more than there is. */
+  .fillers { display: flex; flex: 1; justify-content: flex-end; width: 0; margin-right: -${WEEK_GAP}px; overflow: clip; }
+  .fillers .week { margin-right: ${WEEK_GAP}px; }
   .heat-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; margin: 6px 0 0; }
   /* As wide as the longest total, so that what is beside it goes on a line of its
      own for all of the measures or for none. */

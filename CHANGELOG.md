@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.9.7
 
 - The Activity heat map can now show input tokens, output tokens, or cost in place of interactions, and the hourly heat map of a workspace follows.
   Hovering a square shows all of them, and the tab opens on the one you picked last.
 - Both heat maps now share one color scale, in which a stronger orange means more: brighter in a dark theme, deeper in a light one.
 - The hourly heat map now names only Monday, Wednesday, and Friday, as the yearly one does.
+- Its squares are now as large as the yearly map's too, so more weeks show at once.
 
 ## 1.9.6
 

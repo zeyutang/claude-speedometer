@@ -710,8 +710,8 @@ function hoursOf(
 ): { weeks: string[]; hours: string[] } {
   const { map } = hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0, measure);
   return {
-    weeks: [...map.matchAll(/<td colspan="24">([^<]*)</g)].map(([, week]) =>
-      week.replace(/[\s\u2009]+/g, " "),
+    weeks: [...map.matchAll(/<td colspan="24"><span>([^<]*)</g)].map(
+      ([, week]) => week.replace(/[\s\u2009]+/g, " "),
     ),
     hours: [...map.matchAll(/data-tip aria-label="([^"\n]*)\n/g)].map(
       ([, text]) => text,
@@ -825,8 +825,11 @@ test("weeks before the first interaction fill the view, and only it", () => {
     ],
   );
   const { map } = hourMap(weeks, nowMs, 0, "interactions");
-  assert.equal(map.match(/<div class="week filler">/g)?.length, 3);
-  assert.equal(map.match(/<div class="week">/g)?.length, 1);
+  // They are in a box of their own, which the page cuts off where the view ends.
+  const [fillers, own] = map.split("</div></div>");
+  assert.match(fillers, /^<div class="hours"><div class="fillers">/);
+  assert.equal(fillers.match(/<div class="week">/g)?.length, 3);
+  assert.equal(own.match(/<div class="week">/g)?.length, 1);
   // None where there are as many weeks without them, idle ones among them.
   const before = turn("b", "/src/a", 3 * 7 * 24 * 60);
   assert.deepEqual(
@@ -859,10 +862,10 @@ test("hours from before the history are fainter than those without interactions"
     return map.split(`<td class="past"`).length - 1;
   };
   // November, the first month kept for the default of 30 days, starts with the
-  // second of eight weeks.
-  assert.equal(past(week), 7 * 24);
+  // sixth of twelve weeks.
+  assert.equal(past(week), 5 * 7 * 24);
   assert.equal(past(week, { days: 365 }), 0);
-  assert.equal(past(52 * week, { days: 3_650 }), 7 * 7 * 24);
+  assert.equal(past(52 * week, { days: 3_650 }), 11 * 7 * 24);
 });
 
 test("each week by the hour is a table of its own, with every other day named", () => {
