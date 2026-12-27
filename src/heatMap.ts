@@ -117,7 +117,7 @@ export function hourMap(
           </table>
         </div>`;
   const map = `<div class="hours">${weeks.map(table).join("")}</div>`;
-  return { map, key: legend(ends, "hours-key") };
+  return { map, key: legend(ends) };
 }
 
 /** A map's rows, one for each day of the week, after its name. */
@@ -140,10 +140,10 @@ function square(kind: string, hover: string): string {
   return `<td class="${kind}" data-tip aria-label="${text}"></td>`;
 }
 
-/** The most that each shade has, from the first, but for the last one, which has
- *  the rest. Each takes its even share of the squares with interactions that the
- *  lighter ones leave, which is a quarter of them all where no two are alike.
- *  Those with the same count go to the lighter one, so that hours of one
+/** The most that each shade has, from the faintest, but for the last one, which
+ *  has the rest. Each takes its even share of the squares with interactions that
+ *  the fainter ones leave, which is a quarter of them all where no two are alike.
+ *  Those with the same count go to the fainter one, so that hours of one
  *  interaction each do not look busy for being alike, nor one of two for being
  *  the exception. */
 function shadeEnds(cells: readonly ActivityCell[]): number[] {
@@ -249,9 +249,9 @@ function clock(hour: number): string {
 }
 
 /** What the shades stand for, each with its counts on hover. */
-function legend(ends: readonly number[], kind = ""): string {
+function legend(ends: readonly number[]): string {
   const swatches = [1, 2, 3, 4].map((shade) => {
-    // One darker than any count here calls for gets no text.
+    // One stronger than any count here calls for gets no text.
     if (shade > ends.length + 1) return `<i class="s${shade}"></i>`;
     const least = shade === 1 ? 1 : ends[shade - 2] + 1;
     const most = ends[shade - 1];
@@ -263,17 +263,25 @@ function legend(ends: readonly number[], kind = ""): string {
           : `${fmtInt(least)} to ${fmtInt(most)} interactions`;
     return `<i class="s${shade}"${tip(range)}></i>`;
   });
-  return `<span class="heat-key ${kind}">Less <i class="s0"></i>${swatches.join("")} More</span>`;
+  return `<span class="heat-key">Less <i class="s0"></i>${swatches.join("")} More</span>`;
 }
 
-// The shades from fewer interactions to more, which get darker with more in
-// every theme. Those of the year run from peach through Claude's own orange, the
-// second, to wine, by at least a tenth in OKLab lightness each, which tells them
-// apart without their hues too, and the last still stands out from an empty
-// square in a dark theme. Those by the hour are the greens that GitHub gives
-// contributions in its light theme, its dark one having them brighter with more.
-const SHADES = ["#f6b294", "#d97757", "#c04444", "#8c2e4d"];
-const HOUR_SHADES = ["#aceebb", "#4ac26b", "#2da44e", "#116329"];
+// The shades of both maps, from less to more: Claude's own orange, fading into the
+// page. More is then brighter in a dark theme and deeper in a light one, so that
+// the busiest squares stand out most in either. Each step is about as far from the
+// next in OKLab, and the first further than that from an empty square. On the
+// black or white of a high contrast theme the faintest would hardly show, so there
+// they start stronger, and go on past the orange towards the color of the text.
+const ORANGE = "#d97757";
+const orange = (percent: number, over: string): string =>
+  `color-mix(in oklab, ${ORANGE} ${percent}%, var(--vscode-${over}))`;
+const SHADES = [44, 62, 81, 100].map((p) => orange(p, "editor-background"));
+const HIGH_CONTRAST_SHADES = [
+  orange(64, "editor-background"),
+  ORANGE,
+  orange(75, "foreground"),
+  orange(50, "foreground"),
+];
 const shadesCss = (colors: readonly string[]): string =>
   colors.map((color, i) => `--shade-${i + 1}: ${color};`).join(" ");
 
@@ -296,7 +304,7 @@ const WEEKS_THAT_FIT = Array.from({ length: WEEKS_IN_VIEW - 1 }, (_, i) => {
 // day.
 export const HEAT_MAP_CSS = `
   :root { ${shadesCss(SHADES)} }
-  .hours, .hours-key { ${shadesCss(HOUR_SHADES)} }
+  .vscode-high-contrast { ${shadesCss(HIGH_CONTRAST_SHADES)} }
   /* Laid out from the right, whichever way the page reads, so that a tab too
      narrow for all the weeks shows the latest and scrolls to the others, the
      names of the rows staying in view. */
@@ -330,6 +338,8 @@ export const HEAT_MAP_CSS = `
   .s0 { background-color: color-mix(in oklab, var(--vscode-foreground) 10%, var(--vscode-editor-background)); }
   .past { background-color: color-mix(in oklab, var(--vscode-foreground) 4%, var(--vscode-editor-background)); }
   ${SHADES.map((_, i) => `.s${i + 1} { background-color: var(--shade-${i + 1}); }`).join("\n  ")}
-  .cost-only { box-shadow: inset 0 0 0 1px var(--shade-2); }
+  /* Fainter than any shade, there being weeks on end of these where there are
+     any. */
+  .cost-only { box-shadow: inset 0 0 0 1px var(--shade-1); }
   .vscode-high-contrast .s0 { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--vscode-contrastBorder) 50%, var(--vscode-editor-background)); }
 `;

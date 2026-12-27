@@ -425,7 +425,7 @@ function kinds(map: string, count: number): string {
     .join(" ");
 }
 
-test("each shade takes its share of the busy days, and days alike the lighter", () => {
+test("each shade takes its share of the busy days, and days alike the fainter", () => {
   const shades = (counts: number[]) => kinds(mapOf(counts), counts.length);
   assert.equal(
     shades([1, 2, 3, 4, 0, 5, 6, 7, 80]),
