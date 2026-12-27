@@ -36,8 +36,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     cfg.statusBarAlignment,
     cfg.statusBarPriority
   );
-  panel = new StatsPanel(store, billing, context.extensionUri, (visible) =>
-    statusBar?.setActive(visible)
+  panel = new StatsPanel(
+    store,
+    billing,
+    context.extensionUri,
+    context.globalState,
+    (visible) => statusBar?.setActive(visible)
   );
 
   // Elect a leader: the window that binds the port runs the receiver and

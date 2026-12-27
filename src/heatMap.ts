@@ -1,10 +1,17 @@
 // The stats tab's two heat maps. That of the past year is laid out as GitHub lays
 // out contributions, with a column for each week and a square for each of its
 // days. That by the hour keeps its rows and opens each column up into the 24
-// hours of its days, with as many weeks in view as the tab has room for.
+// hours of its days, with as many weeks in view as the tab has room for. What the
+// shades go by is picked for both at once.
 
-import { ActivityCell, ActivityDay, ActivityWeek } from "./activity";
-import { fmtCostWindow, fmtDays, fmtInt } from "./format";
+import { ActivityCell, ActivityDay, ActivityWeek, sumOf } from "./activity";
+import {
+  fmtCost,
+  fmtCostWindow,
+  fmtDays,
+  fmtInt,
+  fmtIntCompact,
+} from "./format";
 import { escapeHtml, tip } from "./html";
 import { KeptHistory } from "./retention";
 
@@ -31,19 +38,92 @@ const WEEK_GAP = 16;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const EVERY_OTHER_WEEKDAY = WEEKDAYS.map((day, i) => (i % 2 === 1 ? day : ""));
 
-/** The past year by the day, with how many interactions it had. Days from before
- *  the history that is `kept` say so. */
+/** What the shades of both maps can go by. */
+export type Measure = "interactions" | "input" | "output" | "cost";
+
+/** How a measure is taken from a stretch of time, and how it is put in words. */
+interface MeasureText {
+  name: string;
+  /** What it adds up, for the picker's hover. */
+  about: string;
+  /** The figure of a stretch of time. */
+  of(cell: ActivityCell): number;
+  /** That figure in words, in full, or rounded where it can run long. */
+  say(cell: ActivityCell, rounded?: boolean): string;
+  /** An end of a range in the legend, and what follows the range. */
+  short(figure: number): string;
+  unit: string;
+}
+
+const tokens = (kind: "input" | "output") => ({
+  of: (cell: ActivityCell) => cell[kind],
+  say: (cell: ActivityCell, rounded = false) =>
+    rounded && cell[kind] >= 1_000
+      ? `${fmtIntCompact(cell[kind])} ${kind} tokens`
+      : counted(cell[kind], `${kind} token`),
+  short: fmtIntCompact,
+  unit: ` ${kind} tokens`,
+});
+
+const MEASURES: Record<Measure, MeasureText> = {
+  interactions: {
+    name: "Interactions",
+    about: "How many interactions ended on a day or in an hour.",
+    of: (cell) => cell.count,
+    say: (cell) => counted(cell.count, "interaction"),
+    short: fmtInt,
+    unit: " interactions",
+  },
+  input: {
+    name: "Input tokens",
+    about:
+      "The whole prompt of every request, cache reads and writes included.",
+    ...tokens("input"),
+  },
+  output: {
+    name: "Output tokens",
+    about: "What the models wrote, thinking included.",
+    ...tokens("output"),
+  },
+  cost: {
+    name: "Cost",
+    about: "What the interactions cost, as the cost totals count them.",
+    of: (cell) => cell.cost.usd,
+    say: (cell) => fmtCostWindow(cell.cost),
+    short: fmtCost,
+    unit: "",
+  },
+};
+const MEASURE_KEYS = Object.keys(MEASURES) as Measure[];
+
+export function isMeasure(value: unknown): value is Measure {
+  return MEASURE_KEYS.some((measure) => measure === value);
+}
+
+/** Buttons that pick what the shades of both maps go by. */
+export function measurePicker(picked: Measure): string {
+  const buttons = MEASURE_KEYS.map((measure) => {
+    const { name, about } = MEASURES[measure];
+    return `<button type="button" aria-pressed="${measure === picked}" data-measure="${measure}"${tip(about)}>${name}</button>`;
+  });
+  return `<span class="measures" role="group" aria-label="Shade the heat maps by">${buttons.join("")}</span>`;
+}
+
+/** The past year by the day, with what the shades stand for apart, for the
+ *  heading, and what the year adds up to. Days from before the history that is
+ *  `kept` say so. */
 export function yearMap(
   days: readonly ActivityDay[],
   kept: KeptHistory | undefined,
-): string {
-  const ends = shadeEnds(days);
+  measure: Measure,
+): { map: string; key: string; total: string } {
+  const ends = shadeEnds(days, measure);
   const date = dateFormat();
   const cell = (day: ActivityDay): string => {
     const on = date.format(day.startMs);
-    const shade = shadeOf(day, ends);
-    if (shade > 0) return square(`s${shade}`, describeDay(day, on));
-    if (day.incomplete) return square("cost-only", describeDay(day, on));
+    if (hasAny(day)) {
+      return square(kindOf(day, ends, measure), describeDay(day, on, measure));
+    }
     if (!kept || day.startMs >= kept.fromMs) {
       return square("s0", `No interactions on record for ${on}`);
     }
@@ -52,16 +132,13 @@ export function yearMap(
       `Claude Code's cleanupPeriodDays setting.`;
     return square("past", `${on}\n${past}`);
   };
-  const costOnly = days.some((day) => day.count === 0 && day.incomplete)
-    ? `<span class="heat-key"><i class="cost-only"></i> ${COST_ONLY}</span>`
-    : "";
-  return `<div class="heat-scroll">
-          <table class="heat" style="width:${YEAR_MAP_WIDTH}px" aria-label="Interactions by day">
+  const map = `<div class="heat-scroll">
+          <table class="heat" style="width:${YEAR_MAP_WIDTH}px" aria-label="${MEASURES[measure].name} by day">
             <thead><tr><td></td>${monthLabels(days)}</tr></thead>
             <tbody>${rows(EVERY_OTHER_WEEKDAY, (weekday) => days.filter((_, i) => i % 7 === weekday).map(cell))}</tbody>
           </table>
-        </div>
-        <p class="muted heat-foot"><span>${total(days)}</span>${costOnly}${legend(ends)}</p>`;
+        </div>`;
+  return { map, key: legend(days, ends, measure), total: total(days, measure) };
 }
 
 /** What is said of a cost whose interactions are gone. */
@@ -72,15 +149,17 @@ export const COST_ONLY_REASON =
   "Versions of the speedometer before 1.9.5 dropped interactions after 7 days " +
   "and kept only what they cost.";
 
-/** The weeks by the hour, each under its dates, with what the shades stand for
- *  apart, for the heading. Hours from before the history at `fromMs` are
- *  fainter, like such days. */
+/** The weeks by the hour, each under its dates, with what they show and what the
+ *  shades stand for apart, for the heading. Hours from before the history at
+ *  `fromMs` are fainter, like such days. */
 export function hourMap(
   weeks: readonly ActivityWeek[],
   nowMs: number,
   fromMs: number,
+  measure: Measure,
 ): { map: string; key: string } {
-  const ends = shadeEnds(weeks.flatMap((week) => week.hours));
+  const all = weeks.flatMap((week) => week.hours);
+  const ends = shadeEnds(all, measure);
   const date = dateFormat();
   const hours = Array.from({ length: 24 }, (_, hour) => hour);
   const cells = (week: ActivityWeek, weekday: number): string[] => {
@@ -97,18 +176,18 @@ export function hourMap(
       if (startMs > nowMs) return "<td></td>";
       if (startMs < fromMs) return `<td class="past"></td>`;
       const { [weekday * 24 + hour]: at } = week.hours;
-      const shade = shadeOf(at, ends);
-      if (shade === 0) return `<td class="s0"></td>`;
+      if (!hasAny(at)) return `<td class="s0"></td>`;
       const when = `${day}, ${clock(hour)} to ${clock(hour + 1)}`;
-      return square(`s${shade}`, describe(at, when));
+      return square(kindOf(at, ends, measure), describe(at, when, measure));
     });
   };
   const names = hours
     .filter((hour) => hour % 3 === 0)
     .map((hour) => `<td colspan="3">${clock(hour).slice(0, 2)}</td>`);
+  const { name } = MEASURES[measure];
   const table = (week: ActivityWeek): string =>
     `<div class="week${week.filler ? " filler" : ""}">
-          <table class="heat" aria-label="Interactions by hour">
+          <table class="heat" aria-label="${name} by hour">
             <thead>
               <tr><td></td><td colspan="24">${weekLabel(week, nowMs)}</td></tr>
               <tr><td></td>${names.join("")}</tr>
@@ -117,7 +196,9 @@ export function hourMap(
           </table>
         </div>`;
   const map = `<div class="hours">${weeks.map(table).join("")}</div>`;
-  return { map, key: legend(ends) };
+  // The heading starts by saying that these are interactions.
+  const shown = measure === "interactions" ? "By" : `${name} by`;
+  return { map, key: `${shown} the hour ${legend(all, ends, measure)}` };
 }
 
 /** A map's rows, one for each day of the week, after its name. */
@@ -141,62 +222,94 @@ function square(kind: string, hover: string): string {
 }
 
 /** The most that each shade has, from the faintest, but for the last one, which
- *  has the rest. Each takes its even share of the squares with interactions that
- *  the fainter ones leave, which is a quarter of them all where no two are alike.
- *  Those with the same count go to the fainter one, so that hours of one
+ *  has the rest. Each takes its even share of the squares with any of the measure
+ *  that the fainter ones leave, which is a quarter of them all where no two are
+ *  alike. Those with the same figure go to the fainter one, so that hours of one
  *  interaction each do not look busy for being alike, nor one of two for being
  *  the exception. */
-function shadeEnds(cells: readonly ActivityCell[]): number[] {
-  let left = cells.map((cell) => cell.count).filter((count) => count > 0);
+function shadeEnds(cells: readonly ActivityCell[], measure: Measure): number[] {
+  let left = cells.map(MEASURES[measure].of).filter((figure) => figure > 0);
   left.sort((a, b) => a - b);
   const ends: number[] = [];
   for (let shades = 4; shades > 1 && left.length > 0; shades--) {
     const most = left[Math.ceil(left.length / shades) - 1];
     ends.push(most);
-    left = left.filter((count) => count > most);
+    left = left.filter((figure) => figure > most);
   }
   return ends;
 }
 
-/** Which shade a square has, from 1, or 0 for one without interactions. */
-function shadeOf({ count }: ActivityCell, ends: readonly number[]): number {
-  return count === 0 ? 0 : 1 + ends.filter((most) => count > most).length;
+/** Whether a stretch of time has anything to show in any of the measures. */
+function hasAny(cell: ActivityCell): boolean {
+  return cell.cost.lowerBound || MEASURE_KEYS.some((m) => MEASURES[m].of(cell));
+}
+
+/** What a square with anything to show looks like: the shade that its figure
+ *  takes, or none for a figure of zero, or hollow for one that is not known. */
+function kindOf(
+  cell: ActivityCell | ActivityDay,
+  ends: readonly number[],
+  measure: Measure,
+): string {
+  const figure = MEASURES[measure].of(cell);
+  if (figure > 0) return `s${1 + ends.filter((most) => figure > most).length}`;
+  return isUnknown(cell, measure) ? "unknown" : "s0";
+}
+
+/** Whether a stretch of time had some of the measure and nothing says how much:
+ *  what its interactions cost, where no rate prices any of them, and all but
+ *  what they cost, where a version before 1.9.5 dropped them. */
+function isUnknown(
+  cell: ActivityCell | ActivityDay,
+  measure: Measure,
+): boolean {
+  if (MEASURES[measure].of(cell) > 0) return false;
+  if (measure === "cost") return cell.cost.lowerBound;
+  return "incomplete" in cell && cell.incomplete;
 }
 
 /** Hover text for a day that had interactions, or of which only the cost is
  *  left. */
-function describeDay(day: ActivityDay, on: string): string {
-  if (!day.incomplete) return describe(day, on);
+function describeDay(day: ActivityDay, on: string, measure: Measure): string {
+  if (!day.incomplete) return describe(day, on, measure);
   return day.count > 0
-    ? `${describe(day, on)}\nSome of it is known by cost only. ${COST_ONLY_REASON}`
-    : `${on}\n${fmtCostWindow(day.cost)}\n${COST_ONLY_REASON}`;
+    ? `${describe(day, on, measure)}\nSome of it is known by cost only. ${COST_ONLY_REASON}`
+    : `${fmtCostWindow(day.cost)} on ${on}\n${COST_ONLY_REASON}`;
 }
 
-/** Hover text for a stretch of time: how many interactions ended in it, and what
- *  it cost. */
-function describe({ count, cost }: ActivityCell, when: string): string {
-  const lines = [`${interactions(count)} on ${when}`];
-  if (cost.usd > 0 || cost.lowerBound) lines.push(fmtCostWindow(cost));
-  return lines.join("\n");
+/** Hover text for a stretch of time: how much it had of what is shown, and below
+ *  that, how much of the rest. */
+function describe(cell: ActivityCell, when: string, measure: Measure): string {
+  const rest = MEASURE_KEYS.filter((other) => other !== measure);
+  return [
+    `${MEASURES[measure].say(cell)} on ${when}`,
+    ...rest.map((other) => MEASURES[other].say(cell)),
+  ].join("\n");
 }
 
-function interactions(count: number): string {
-  if (count === 0) return "No interactions";
-  return count === 1 ? "1 interaction" : `${fmtInt(count)} interactions`;
+/** A number of something: "No interactions", "1 interaction", "1,949
+ *  interactions". */
+function counted(n: number, one: string): string {
+  return n === 1 ? `1 ${one}` : `${n === 0 ? "No" : fmtInt(n)} ${one}s`;
 }
 
-/** How many interactions the year has, and since when where they do not go back
- *  to its first week. */
-function total(days: readonly ActivityDay[]): string {
-  const count = days.reduce((sum, day) => sum + day.count, 0);
-  const first = days.findIndex((day) => day.count > 0);
-  if (first < 7) return `${interactions(count)} in the past year`;
-  const since = new Date(days[first].startMs).toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-  return `${interactions(count)} since ${since}`;
+/** What the year adds up to, in full on hover where it is rounded, and since when
+ *  where it does not go back to its first week. */
+function total(days: readonly ActivityDay[], measure: Measure): string {
+  const { of, say } = MEASURES[measure];
+  const year = sumOf(days);
+  const [text, full] = [say(year, true), say(year)];
+  const first = days.findIndex((day) => of(day) > 0);
+  let since = "in the past year";
+  if (first >= 7) {
+    const date = new Date(days[first].startMs).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+    since = `since ${date}`;
+  }
+  return `<span${text === full ? "" : tip(full)}>${text} ${since}</span>`;
 }
 
 /** What names a day in a hover. Built for each drawing, since a formatter keeps
@@ -248,22 +361,48 @@ function clock(hour: number): string {
   return `${String(hour).padStart(2, "0")}:00`;
 }
 
-/** What the shades stand for, each with its counts on hover. */
-function legend(ends: readonly number[]): string {
-  const swatches = [1, 2, 3, 4].map((shade) => {
-    // One stronger than any count here calls for gets no text.
-    if (shade > ends.length + 1) return `<i class="s${shade}"></i>`;
-    const least = shade === 1 ? 1 : ends[shade - 2] + 1;
-    const most = ends[shade - 1];
-    const range =
-      most === undefined
-        ? `${fmtInt(least)} or more interactions`
-        : least === most
-          ? interactions(least)
-          : `${fmtInt(least)} to ${fmtInt(most)} interactions`;
-    return `<i class="s${shade}"${tip(range)}></i>`;
+/** What the shades stand for, each with its range on hover, after what a hollow
+ *  square does where there is one. */
+function legend(
+  cells: readonly ActivityCell[],
+  ends: readonly number[],
+  measure: Measure,
+): string {
+  const unknown = measure === "cost" ? "Unpriced" : COST_ONLY;
+  const hollow = cells.some((cell) => isUnknown(cell, measure))
+    ? `<span class="heat-key"><i class="unknown"></i> ${unknown}</span> `
+    : "";
+  const shades = SHADES.map((_, i) => {
+    const range = rangeOf(i + 1, ends, measure);
+    return `<i class="s${i + 1}"${range ? tip(range) : ""}></i>`;
   });
-  return `<span class="heat-key">Less <i class="s0"></i>${swatches.join("")} More</span>`;
+  return `${hollow}<span class="heat-key">Less <i class="s0"></i>${shades.join("")} More</span>`;
+}
+
+/** The figures that a shade stands for, or nothing for one stronger than any
+ *  figure here calls for. */
+function rangeOf(
+  shade: number,
+  ends: readonly number[],
+  measure: Measure,
+): string {
+  const { short, unit } = MEASURES[measure];
+  // The most of the shade before it, which the first does not have, and its own,
+  // which the last does not.
+  const above: number | undefined = ends[shade - 2];
+  const most: number | undefined = ends[shade - 1];
+  if (above === undefined && most === undefined) return "";
+  if (measure === "interactions") {
+    // Whole numbers, so a range can start with the one after.
+    const least = (above ?? 0) + 1;
+    if (least === most) return counted(least, "interaction");
+    return most === undefined
+      ? `${short(least)} or more${unit}`
+      : `${short(least)} to ${short(most)}${unit}`;
+  }
+  if (above === undefined) return `Up to ${short(most)}${unit}`;
+  if (most === undefined) return `More than ${short(above)}${unit}`;
+  return `${short(above)} to ${short(most)}${unit}`;
 }
 
 // The shades of both maps, from less to more: Claude's own orange, fading into the
@@ -331,15 +470,18 @@ export const HEAT_MAP_CSS = `
   .week tr > :first-child { width: auto; }
   .week td[colspan="24"] { width: calc(24 * var(--share)); }
   .week thead td { height: 13px; line-height: 13px; }
-  .heat-foot { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 0; }
-  .heat-foot > :first-child { flex: 1; white-space: nowrap; }
-  .heat-key { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+  .heat-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; margin: 6px 0 0; }
+  /* As wide as the longest total, so that what is beside it goes on a line of its
+     own for all of the measures or for none. */
+  .heat-foot > :first-child { min-width: 20em; }
+  .heat-key { display: inline-flex; align-items: center; gap: 3px; vertical-align: top; white-space: nowrap; }
+  .heat-key + .heat-key { margin-left: 10px; }
   .heat-key i { width: 10px; height: 10px; border-radius: 2px; }
   .s0 { background-color: color-mix(in oklab, var(--vscode-foreground) 10%, var(--vscode-editor-background)); }
   .past { background-color: color-mix(in oklab, var(--vscode-foreground) 4%, var(--vscode-editor-background)); }
   ${SHADES.map((_, i) => `.s${i + 1} { background-color: var(--shade-${i + 1}); }`).join("\n  ")}
   /* Fainter than any shade, there being weeks on end of these where there are
      any. */
-  .cost-only { box-shadow: inset 0 0 0 1px var(--shade-1); }
+  .unknown { box-shadow: inset 0 0 0 1px var(--shade-1); }
   .vscode-high-contrast .s0 { box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--vscode-contrastBorder) 50%, var(--vscode-editor-background)); }
 `;

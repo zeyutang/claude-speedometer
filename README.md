@@ -55,7 +55,8 @@ If you already export Claude Code's telemetry to a collector of your own, these 
 - **Session** is the session's id, which `claude --resume` takes.
   A narrower tab shows only its start, with all of it on hover.
 - **Activity** shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
-  A stronger orange means more, compared with your other days, and hovering a day shows its count and cost.
+  The buttons beside it switch to input tokens, output tokens, or cost, both here and in the hourly map of a workspace.
+  A stronger orange means more, compared with your other days, and hovering a day shows all of these.
 - **Workspaces** are the folders your sessions run in, each with its costs.
   Click one to see its interactions, first by the hour, week by week, then as a list.
   Click it again to see those of all workspaces.

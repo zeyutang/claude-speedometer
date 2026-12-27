@@ -15,9 +15,12 @@ import {
   COST_ONLY,
   COST_ONLY_REASON,
   HEAT_MAP_CSS,
+  Measure,
   WEEKS_IN_VIEW,
   YEAR_MAP_WIDTH,
   hourMap,
+  isMeasure,
+  measurePicker,
   yearMap,
 } from "./heatMap";
 import { escapeHtml, tip } from "./html";
@@ -144,6 +147,10 @@ const ALL_COLUMNS: Column[] = [
   ...LIST_COLUMNS.slice(1),
 ];
 
+// What the heat maps were last picked to show is remembered under this, for the
+// next time the tab opens.
+const MEASURE_KEY = "claudeSpeedometer.heatMapMeasure";
+
 // The least width that Workspace keeps in the table of workspaces, which holds a
 // name of some two dozen characters, and that a column of free text does in the
 // list, which holds its header and a dozen characters, gutters included. Where
@@ -221,10 +228,12 @@ interface ShownWorkspace extends WorkspaceActivity {
   open: boolean;
 }
 
-/** What the page sends: that it has loaded, the workspace clicked in the table,
- *  by its path, or that older interactions were asked for. */
+/** What the page sends: that it has loaded, what the heat maps were picked to
+ *  show, the workspace clicked in the table, by its path, or that older
+ *  interactions were asked for. */
 interface PageMessage {
-  type?: "ready" | "workspace" | "older";
+  type?: "ready" | "measure" | "workspace" | "older";
+  measure?: unknown;
   path?: unknown;
 }
 
@@ -234,6 +243,8 @@ export class StatsPanel {
   // The body the page last received, so a redraw that changes nothing sends
   // nothing.
   private shown: string | undefined;
+  // What the shades of the heat maps go by.
+  private measure: Measure = "interactions";
   // The workspace whose interactions are listed, by its path, or null for those
   // of all, whether that was picked on the page, and how many interactions the
   // list goes back.
@@ -246,6 +257,7 @@ export class StatsPanel {
     private readonly store: SpeedStore,
     private readonly billing: BillingService,
     private readonly extensionUri: vscode.Uri,
+    private readonly memory: vscode.Memento,
     private readonly onVisibilityChange: (visible: boolean) => void,
   ) {
     this.store.on("update", () => this.redraw());
@@ -270,6 +282,7 @@ export class StatsPanel {
     // otherwise show that first render until the next change.
     this.panel.webview.onDidReceiveMessage((msg: PageMessage) => {
       if (msg?.type === "ready") this.redraw(true);
+      else if (msg?.type === "measure") this.shadeBy(msg.measure);
       else if (msg?.type === "workspace") this.pick(msg.path);
       else if (msg?.type === "older") {
         this.listed.rows += LIST_ROWS;
@@ -281,6 +294,8 @@ export class StatsPanel {
     const config = vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("editor.hover.delay")) this.redraw(true);
     });
+    const last = this.memory.get(MEASURE_KEY);
+    if (isMeasure(last)) this.measure = last;
     this.shown = this.renderBody();
     this.panel.webview.html = wrapHtml(this.shown, newNonce(), hoverDelay());
     this.onVisibilityChange(true);
@@ -304,6 +319,15 @@ export class StatsPanel {
   /** Redraw outside the usual triggers, for a change (an edited price table)
    *  that alters what is rendered without altering the shared state. */
   refresh(): void {
+    this.redraw();
+  }
+
+  /** Shade the heat maps by what was picked on the page, now and the next time
+   *  the tab opens. */
+  private shadeBy(measure: unknown): void {
+    if (!isMeasure(measure)) return;
+    this.measure = measure;
+    void this.memory.update(MEASURE_KEY, measure);
     this.redraw();
   }
 
@@ -394,6 +418,7 @@ export class StatsPanel {
     );
     const { retention } = this.store.getSnapshot() ?? {};
     const kept = keptHistory(retention, cleanupPeriodDays(), now);
+    const year = yearMap(activity.days, kept, this.measure);
     return `
 
       <hr />
@@ -404,8 +429,12 @@ export class StatsPanel {
         </div>
         <hr />
         <div class="activity">
-          <div class="heading"><h3>Activity</h3>${kept ? keptNote(kept) : ""}</div>
-          ${yearMap(activity.days, kept)}
+          <div class="heading">
+            <div><h3>Activity</h3>${measurePicker(this.measure)}</div>
+            <span class="muted">${year.key}</span>
+          </div>
+          ${year.map}
+          <p class="muted heat-foot">${year.total}${kept ? keptNote(kept) : ""}</p>
         </div>
       </div>
 
@@ -452,7 +481,8 @@ export class StatsPanel {
       : new Map(workspaces.map((w) => [w.path, w.name]));
     const weeks = weeksByHour(turns, now, WEEKS_IN_VIEW);
     const from = Math.max(activity.days[0].startMs, kept?.fromMs ?? 0);
-    const hours = weeks.length > 0 ? hourMap(weeks, now, from) : undefined;
+    const hours =
+      weeks.length > 0 ? hourMap(weeks, now, from, this.measure) : undefined;
     // Another list is another element to the page, and so starts at its top, and
     // its hours at the latest. No path is only a star.
     const id = escapeHtml(listed?.path ?? "*");
@@ -467,7 +497,7 @@ export class StatsPanel {
 
       <div class="heading of">
         <h3>Interactions in <span>${escapeHtml(listed?.name ?? "all workspaces")}</span></h3>
-        ${hours ? `<span class="muted">By the hour ${hours.key}</span>` : ""}
+        ${hours ? `<span class="muted">${hours.key}</span>` : ""}
       </div>
       ${hours ? `<div class="heat-scroll hours-scroll" data-key="${id}">${hours.map}</div>` : ""}
       <div class="table-scroll list-scroll" data-key="${id}">
@@ -917,8 +947,9 @@ function newNonce(): string {
 // rows keep the shade they had. The list of another workspace is another
 // element, and so starts at its top, as its hours do at the latest.
 //
-// It tells the extension which workspace is clicked, and when older interactions
-// are asked for, and shows either once the body that comes back has it.
+// It tells the extension what the heat maps are picked to show, which workspace is
+// clicked, and when older interactions are asked for, and shows each once the body
+// that comes back has it.
 //
 // It draws the tooltips itself rather than leaving them to native titles,
 // whose timing on macOS the page cannot control: Chromium restarts the
@@ -1109,7 +1140,9 @@ const PAGE_SCRIPT = `(() => {
   // its name's button.
   document.addEventListener("click", (e) => {
     const row = e.target.closest("[data-workspace]");
+    const option = e.target.closest("[data-measure]");
     if (row) vscode.postMessage({ type: "workspace", path: row.dataset.workspace });
+    else if (option) vscode.postMessage({ type: "measure", measure: option.dataset.measure });
     else if (e.target.closest("[data-older]")) vscode.postMessage({ type: "older" });
   });
   document.addEventListener("keydown", (e) => {
@@ -1190,8 +1223,19 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   .heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 24px; margin-bottom: 8px; }
   .heading h3 { margin: 0; }
   .heading > span { line-height: 13px; }
-  .heading .heat-key { margin-left: 10px; }
   .heading.of { justify-content: flex-start; margin-top: 16px; }
+  .heading.of .heat-key { margin-left: 10px; }
+  /* That of the year has the picker beside it, drawn like VS Code's own segmented
+     controls. The picker is taller than the line, which it reaches past on both
+     sides, so that the heading stays level with that of the totals beside it. */
+  .activity .heading { row-gap: 10px; }
+  .activity .heading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 14px; }
+  .measures { display: inline-flex; gap: 1px; margin: -5px 0; padding: 1px; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 18%, transparent); border-radius: 6px; font-size: 12px; }
+  .measures button { height: 18px; padding: 0 8px; border-radius: 4px; color: var(--vscode-descriptionForeground); line-height: 18px; text-transform: capitalize; white-space: nowrap; }
+  .measures button:hover { color: var(--vscode-foreground); }
+  .measures button[aria-pressed="true"] { color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-foreground) 14%, transparent); }
+  .vscode-high-contrast .measures { border-color: var(--vscode-contrastBorder); }
+  .vscode-high-contrast .measures button[aria-pressed="true"] { outline: 1px solid var(--vscode-contrastActiveBorder); outline-offset: -1px; }
   button {
     padding: 0;
     border: 0;

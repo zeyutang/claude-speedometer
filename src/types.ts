@@ -577,6 +577,12 @@ export function isListed(t: Turn): boolean {
   return t.outputTokens > 0 || t.autoModeChecks !== undefined;
 }
 
+/** Every token of the prompts that a turn's requests sent, cache reads and writes
+ *  included. */
+export function promptTokens(t: Turn): number {
+  return t.inputTokens + t.cacheReadTokens + t.cacheCreationTokens;
+}
+
 /** The most recent interactions, newest first. */
 export function selectRecent<T extends Turn>(turns: T[], limit: number): T[] {
   return turns
@@ -639,8 +645,7 @@ export function viewOf(t: Turn, nowMs: number, prices?: PriceTable): TurnView {
     inputTokens: t.inputTokens,
     cacheReadTokens: t.cacheReadTokens,
     cacheCreationTokens: t.cacheCreationTokens,
-    totalInputTokens:
-      t.inputTokens + t.cacheReadTokens + t.cacheCreationTokens,
+    totalInputTokens: promptTokens(t),
     totalTokens:
       t.inputTokens +
       t.outputTokens +

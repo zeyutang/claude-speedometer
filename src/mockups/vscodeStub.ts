@@ -4,6 +4,7 @@
 // `npm test` first, and the call it needs is then added here.
 
 import Module from "module";
+import type { Memento } from "vscode";
 
 /** A status bar item, as the extension leaves it. */
 export interface DrawnItem {
@@ -25,6 +26,17 @@ export interface DrawnTab {
 export interface Drawn {
   items: DrawnItem[];
   tabs: DrawnTab[];
+}
+
+/** A stand-in for the state that VS Code keeps for an extension, empty at
+ *  first. */
+export function memento(): Memento {
+  const values = new Map<string, unknown>();
+  return {
+    keys: () => [...values.keys()],
+    get: (key: string, fallback?: unknown) => values.get(key) ?? fallback,
+    update: async (key, value) => void values.set(key, value),
+  } as Memento;
 }
 
 /** Have every `require("vscode")` from here on answer with the stand-in, which

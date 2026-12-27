@@ -1,14 +1,16 @@
-// The stats tab's views of the history: the heat maps' shades and what they say of
-// a day and of an hour, how far back history goes and by whose word, whose
-// interactions the list has, what the page can ask for, and what an interaction
-// read from its month's file shows.
+// The stats tab's views of the history: what the heat maps can show, their shades
+// and what they say of a day and of an hour, how far back history goes and by
+// whose word, whose interactions the list has, what the page can ask for, and what
+// an interaction read from its month's file shows.
 
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as assert from "node:assert/strict";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { DrawnTab, installVscodeStub } from "../mockups/vscodeStub";
+import type { ActivityDay } from "../activity";
+import type { Measure } from "../heatMap";
+import { DrawnTab, installVscodeStub, memento } from "../mockups/vscodeStub";
 import { parseProviders } from "../pricing";
 import { KeptHistory } from "../retention";
 import { Snapshot, Turn, utcDayKey, utcMonthKey } from "../types";
@@ -110,13 +112,20 @@ const rateOf = (usd: number) => ({
   },
 });
 
-/** Open the tab on a history, with a rate of `usd` in force. */
-function openTab(turns: Turn[], more?: Partial<Snapshot>, usd = 1) {
+/** Open the tab on a history, with a rate of `usd` in force and what VS Code
+ *  remembers for the extension. */
+function openTab(
+  turns: Turn[],
+  more?: Partial<Snapshot>,
+  usd = 1,
+  memory = memento(),
+) {
   const store = new SpeedStore();
   store.write(snapshot(turns, more));
   const prices = parseProviders(rateOf(usd));
   const billing = { prices: () => prices } as never;
-  const panel = new StatsPanel(store, billing, {} as never, () => {});
+  const uri = {} as never;
+  const panel = new StatsPanel(store, billing, uri, memory, () => {});
   open.push(panel);
   panel.toggle();
   return { store, tab: drawn.tabs[drawn.tabs.length - 1] };
@@ -390,25 +399,36 @@ test("a workspace's name is only text, whatever is in it", () => {
 
 const KEPT: KeptHistory = { days: 3_650, fromMs: Date.UTC(2016, 11) };
 
-/** A map of the year with these counts on its last days, up to a Tuesday. */
+/** What an amount of USD is in a day's figures. */
+const costOf = (usd: number, lowerBound = false) => ({
+  cost: { usd, lowerBound, approximate: false },
+});
+
+/** A map of the year, with its legend and its total, that has these on its last
+ *  days, up to a Tuesday. A number is of interactions with 1,000 input tokens, 10
+ *  output tokens and a cost of 25 cents each. */
 function mapOf(
-  counts: number[],
-  incomplete = false,
-  kept: KeptHistory | undefined = KEPT,
+  latest: (number | Partial<ActivityDay>)[],
+  measure: Measure = "interactions",
+  kept: KeptHistory = KEPT,
 ): string {
   const first = Date.UTC(2025, 11, 21);
   const length = (Date.UTC(2026, 11, 22) - first) / DAY_MS + 1;
-  const days = Array.from({ length }, (_, i) => {
-    const count = counts[i - (length - counts.length)] ?? 0;
-    const cost = { usd: count / 4, lowerBound: false, approximate: false };
+  const days = Array.from({ length }, (_, i): ActivityDay => {
+    const day = latest[i - (length - latest.length)] ?? 0;
+    const count = typeof day === "number" ? day : 0;
     return {
       startMs: first + i * DAY_MS,
       count,
-      cost,
-      incomplete: count > 0 && incomplete,
+      input: count * 1_000,
+      output: count * 10,
+      ...costOf(count / 4),
+      incomplete: false,
+      ...(typeof day === "number" ? {} : day),
     };
   });
-  return yearMap(days, kept);
+  const { map, key, total } = yearMap(days, kept, measure);
+  return key + map + total;
 }
 /** The kind of each of the last `count` days, in order. */
 function kinds(map: string, count: number): string {
@@ -445,9 +465,15 @@ test("each shade takes its share of the busy days, and days alike the fainter", 
 
 test("the year says what each day had, what the shades mean, and since when", () => {
   const map = mapOf([1, 0, 1_234]);
-  assert.match(map, /"1 interaction on Sun, Dec 20, 2026\n\$0\.25"/);
+  assert.match(
+    map,
+    /"1 interaction on Sun, Dec 20, 2026\n1,000 input tokens\n10 output tokens\n\$0\.25"/,
+  );
   assert.match(map, /"No interactions on record for Mon, Dec 21, 2026"/);
-  assert.match(map, /"1,234 interactions on Tue, Dec 22, 2026\n\$308\.50"/);
+  assert.match(
+    map,
+    /"1,234 interactions on Tue, Dec 22, 2026\n1,234,000 input tokens\n12,340 output tokens\n\$308\.50"/,
+  );
   assert.match(map, /1,235 interactions since Dec 20, 2026</);
   assert.match(map, /<i class="s1" data-tip="1 interaction"/);
   assert.match(map, /<i class="s2" data-tip="2 to 1,234 interactions"/);
@@ -459,21 +485,167 @@ test("the year says what each day had, what the shades mean, and since when", ()
   const year = mapOf(Array<number>(367).fill(2));
   assert.match(year, />734 interactions in the past year</);
   assert.match(
-    mapOf([3], true),
-    /"3 interactions on Tue, Dec 22, 2026\n\$0\.75\nSome of it is known by cost only\. Versions of the speedometer before 1\.9\.5/,
+    mapOf([{ count: 3, ...costOf(9), incomplete: true }]),
+    /"3 interactions on Tue, Dec 22, 2026\nNo input tokens\nNo output tokens\n\$9\.00\nSome of it is known by cost only\. Versions of the speedometer before 1\.9\.5/,
   );
+});
+
+test("the shades go by the measure picked, and a hover starts with it", () => {
+  // Days that each measure puts in an order of its own.
+  const days = [
+    { count: 1, input: 4_000, output: 30, ...costOf(2) },
+    { count: 2, input: 3_000, output: 10, ...costOf(4) },
+    { count: 3, input: 2_000, output: 40, ...costOf(1) },
+    { count: 4, input: 1_000, output: 20, ...costOf(3) },
+  ];
+  const shades = (measure: Measure) => kinds(mapOf(days, measure), 4);
+  assert.equal(shades("interactions"), "s1 s2 s3 s4");
+  assert.equal(shades("input"), "s4 s3 s2 s1");
+  assert.equal(shades("output"), "s3 s1 s4 s2");
+  assert.equal(shades("cost"), "s2 s4 s1 s3");
+  /** What the last day says, a line at a time. */
+  const says = (measure: Measure) =>
+    /"([^"]* on Tue, Dec 22, 2026[^"]*)"/
+      .exec(mapOf(days, measure))?.[1]
+      .split("\n");
+  const on = "on Tue, Dec 22, 2026";
+  const [count, input, output, cost] = [
+    "4 interactions",
+    "1,000 input tokens",
+    "20 output tokens",
+    "$3.00",
+  ];
+  assert.deepEqual(says("interactions"), [
+    `${count} ${on}`,
+    input,
+    output,
+    cost,
+  ]);
+  assert.deepEqual(says("input"), [`${input} ${on}`, count, output, cost]);
+  assert.deepEqual(says("output"), [`${output} ${on}`, count, input, cost]);
+  assert.deepEqual(says("cost"), [`${cost} ${on}`, count, input, output]);
+});
+
+test("the legend gives each shade's figures, and the total is rounded but for a hover", () => {
+  /** What the shades say, and the total with what it says. */
+  const read = (
+    measure: Measure,
+    latest: Parameters<typeof mapOf>[0] = [1, 2, 3, 4, 5_000],
+  ) => {
+    const map = mapOf(latest, measure);
+    const [, tip, total] =
+      /<span(?: data-tip="([^"]*)"[^>]*)?>([^<]*(?:since|in the past)[^<]*)</.exec(
+        map,
+      ) ?? [];
+    const shades = [
+      ...map.matchAll(/<i class="s[1-4]"(?: data-tip="([^"]*)")?/g),
+    ];
+    return { shades: shades.map(([, range]) => range), total, tip };
+  };
+  assert.deepEqual(read("interactions"), {
+    shades: [
+      "1 to 2 interactions",
+      "3 interactions",
+      "4 interactions",
+      "5 or more interactions",
+    ],
+    total: "5,010 interactions since Dec 18, 2026",
+    tip: undefined,
+  });
+  assert.deepEqual(read("input"), {
+    shades: [
+      "Up to 2.00K input tokens",
+      "2.00K to 3.00K input tokens",
+      "3.00K to 4.00K input tokens",
+      "More than 4.00K input tokens",
+    ],
+    total: "5.01M input tokens since Dec 18, 2026",
+    tip: "5,010,000 input tokens",
+  });
+  assert.deepEqual(read("output"), {
+    shades: [
+      "Up to 20 output tokens",
+      "20 to 30 output tokens",
+      "30 to 40 output tokens",
+      "More than 40 output tokens",
+    ],
+    total: "50.1K output tokens since Dec 18, 2026",
+    tip: "50,100 output tokens",
+  });
+  assert.deepEqual(read("cost"), {
+    shades: [
+      "Up to $0.50",
+      "$0.50 to $0.75",
+      "$0.75 to $1.00",
+      "More than $1.00",
+    ],
+    total: "$1,252.50 since Dec 18, 2026",
+    tip: undefined,
+  });
+  // A total short enough to read is not rounded, and one missing a cost says so.
+  const { total, tip } = read("output", [{ count: 1, output: 999 }]);
+  assert.deepEqual(
+    [total, tip],
+    ["999 output tokens since Dec 22, 2026", undefined],
+  );
+  assert.equal(
+    read("cost", [1, { count: 1, ...costOf(0, true) }]).total,
+    "\u2265 $0.25 since Dec 21, 2026",
+  );
+  // No shade stands for anything where there is nothing.
+  for (const [measure, none] of [
+    ["interactions", "No interactions"],
+    ["input", "No input tokens"],
+    ["output", "No output tokens"],
+    ["cost", "$0.00"],
+  ] as const) {
+    assert.deepEqual(read(measure, []), {
+      shades: [undefined, undefined, undefined, undefined],
+      total: `${none} in the past year`,
+      tip: undefined,
+    });
+  }
+});
+
+test("a figure that is not known is hollow, and one of zero is not", () => {
+  const dropped = { ...costOf(8), incomplete: true };
+  const unpriced = { count: 2, input: 5, output: 5, ...costOf(0, true) };
+  const free = { count: 1, input: 5, output: 5 };
+  const latest = [dropped, unpriced, free, 0];
+  // All but the cost of the first is unknown, and only the cost of the second.
+  assert.equal(kinds(mapOf(latest), 4), "unknown s2 s1 s0");
+  assert.equal(kinds(mapOf(latest, "input"), 4), "unknown s1 s1 s0");
+  assert.equal(kinds(mapOf(latest, "output"), 4), "unknown s1 s1 s0");
+  assert.equal(kinds(mapOf(latest, "cost"), 4), "s1 unknown s0 s0");
+  const key = (map: string) =>
+    /<i class="unknown"><\/i> ([^<]*)</.exec(map)?.[1];
+  assert.equal(key(mapOf(latest)), "Cost only (before 1.9.5)");
+  assert.equal(key(mapOf(latest, "cost")), "Unpriced");
+  assert.equal(key(mapOf([free, 1], "cost")), undefined);
+  const map = mapOf(latest, "cost");
+  assert.match(
+    map,
+    /"\$8\.00 on Sat, Dec 19, 2026\nVersions of the speedometer before 1\.9\.5/,
+  );
+  assert.match(map, /"\u2265 \$0\.00 on Sun, Dec 20, 2026\n2 interactions\n/);
+  // The costs go back further than the interactions, and leave some out.
+  assert.match(mapOf(latest), />3 interactions since Dec 20, 2026</);
+  assert.match(map, />\u2265 \$8\.00 since Dec 19, 2026</);
+  // One that cost nothing still had interactions.
+  assert.match(map, /"\$0\.00 on Mon, Dec 21, 2026\n1 interaction\n/);
+  assert.match(map, /"No interactions on record for Tue, Dec 22, 2026"/);
 });
 
 test("days from before the history kept say that it is by Claude Code's setting", () => {
   const month = { days: 30, fromMs: Date.UTC(2026, 11, 20) };
-  const map = mapOf([0, 4, 0, 0], false, month);
+  const map = mapOf([0, 4, 0, 0], "interactions", month);
   assert.equal(kinds(map, 4), "past s1 s0 s0");
   assert.match(
     map,
     /"Sat, Dec 19, 2026\nOlder than the 30 days that history is kept for, per Claude Code's cleanupPeriodDays setting\."/,
   );
   // One with an interaction, as the one displayed can be, is shown for it.
-  assert.equal(kinds(mapOf([2, 0, 0, 0], false, month), 4), "s1 s0 s0 s0");
+  assert.equal(kinds(mapOf([2, 0, 0, 0], "cost", month), 4), "s1 s0 s0 s0");
   assert.doesNotMatch(map, /unlimited|undefined/);
 });
 
@@ -517,11 +689,11 @@ test("days and costs of which only the cost is left say which versions dropped t
   const { tab } = openTab([turn("a", "/src/a", 1)], { dailyCost });
   assert.match(
     body(tab),
-    /<td class="cost-only" data-tip aria-label="Mon, Nov 30, 2026\n\$16\.00\nVersions of the speedometer before 1\.9\.5 dropped interactions after 7 days/,
+    /<td class="unknown" data-tip aria-label="\$16\.00 on Mon, Nov 30, 2026\nVersions of the speedometer before 1\.9\.5 dropped interactions after 7 days/,
   );
   assert.match(
     body(tab),
-    /<i class="cost-only"><\/i> Cost only \(before 1\.9\.5\)/,
+    /<i class="unknown"><\/i> Cost only \(before 1\.9\.5\)/,
   );
   const row = /<tr data-key="unplaced"[^]*?<\/tr>/.exec(body(tab))?.[0] ?? "";
   assert.match(row, />Cost only \(before 1\.9\.5\)</);
@@ -530,14 +702,18 @@ test("days and costs of which only the cost is left say which versions dropped t
 });
 
 /** The weeks of some interactions by the hour, as the map has them: the dates of
- *  each, and every hour with any by its hover text. */
-function hoursOf(turns: Turn[]): { weeks: string[]; hours: string[] } {
-  const { map } = hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0);
+ *  each, and every hour with any by its hover text, up to the figures it has
+ *  beside the one shown. */
+function hoursOf(
+  turns: Turn[],
+  measure: Measure = "interactions",
+): { weeks: string[]; hours: string[] } {
+  const { map } = hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0, measure);
   return {
     weeks: [...map.matchAll(/<td colspan="24">([^<]*)</g)].map(([, week]) =>
       week.replace(/[\s\u2009]+/g, " "),
     ),
-    hours: [...map.matchAll(/data-tip aria-label="([^"]*)"/g)].map(
+    hours: [...map.matchAll(/data-tip aria-label="([^"\n]*)\n/g)].map(
       ([, text]) => text,
     ),
   };
@@ -561,19 +737,79 @@ test("the hours go week by week, from the first with an interaction to the last"
   ]);
   // Within each week by the day, from Sunday.
   assert.deepEqual(hours, [
-    "1 interaction on Mon, Nov 30, 2026, 00:00 to 01:00\n$1.00",
-    "1 interaction on Sun, Dec 20, 2026, 23:00 to 24:00\n$1.00",
-    "1 interaction on Tue, Dec 22, 2026, 13:00 to 14:00\n$1.00",
-    "2 interactions on Tue, Dec 22, 2026, 14:00 to 15:00\n$2.00",
+    "1 interaction on Mon, Nov 30, 2026, 00:00 to 01:00",
+    "1 interaction on Sun, Dec 20, 2026, 23:00 to 24:00",
+    "1 interaction on Tue, Dec 22, 2026, 13:00 to 14:00",
+    "2 interactions on Tue, Dec 22, 2026, 14:00 to 15:00",
   ]);
   // One last worked in long ago shows when, and one worked in ever since goes
   // back the whole year.
   const longAgo = at("2025-12-27T12:00:00Z");
   assert.deepEqual(hoursOf([longAgo]), {
     weeks: ["Dec 21 \u2013 27, 2025"],
-    hours: ["1 interaction on Sat, Dec 27, 2025, 12:00 to 13:00\n$1.00"],
+    hours: ["1 interaction on Sat, Dec 27, 2025, 12:00 to 13:00"],
   });
   assert.equal(hoursOf([longAgo, turn("now", "/src/a", 0)]).weeks.length, 53);
+});
+
+test("the hours go by the measure picked too, and say which", () => {
+  const cached = { cacheReadTokens: 2_000_000, cacheCreationTokens: 500_000 };
+  const turns = [
+    turn("a", "/src/a", 0, { ...cached, costUsd: 3 }),
+    turn("b", "/src/a", 1, { outputTokens: 7_000 }),
+    turn("c", "/src/a", 2, { outputTokens: 500, costBasis: "local" }),
+  ];
+  const [at15, at14] = [
+    "on Tue, Dec 22, 2026, 15:00 to 16:00",
+    "on Tue, Dec 22, 2026, 14:00 to 15:00",
+  ];
+  const hours = (measure: Measure) => hoursOf(turns, measure).hours;
+  assert.deepEqual(hours("interactions"), [
+    `2 interactions ${at14}`,
+    `1 interaction ${at15}`,
+  ]);
+  assert.deepEqual(hours("input"), [
+    `2,000,000 input tokens ${at14}`,
+    `3,500,000 input tokens ${at15}`,
+  ]);
+  assert.deepEqual(hours("output"), [
+    `7,500 output tokens ${at14}`,
+    `1,000 output tokens ${at15}`,
+  ]);
+  assert.deepEqual(hours("cost"), [`\u2265 $1.00 ${at14}`, `$3.00 ${at15}`]);
+
+  /** The kinds of the hours with any, and what the heading says of them. */
+  const drawnAs = (of: Turn[], measure: Measure) => {
+    const { map, key } = hourMap(weeksByHour(of, nowMs, 1), nowMs, 0, measure);
+    const kinds = [...map.matchAll(/<td class="(\w+)" data-tip/g)];
+    const heading = key
+      .replace(/<[^>]*>/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return [kinds.map(([, kind]) => kind).join(" "), heading];
+  };
+  assert.deepEqual(drawnAs(turns, "interactions"), [
+    "s2 s1",
+    "By the hour Less More",
+  ]);
+  assert.deepEqual(drawnAs(turns, "input"), [
+    "s1 s2",
+    "Input tokens by the hour Less More",
+  ]);
+  assert.deepEqual(drawnAs(turns, "output"), [
+    "s2 s1",
+    "Output tokens by the hour Less More",
+  ]);
+  assert.deepEqual(drawnAs(turns, "cost"), [
+    "s1 s2",
+    "Cost by the hour Less More",
+  ]);
+  // An hour with no cost that is known is hollow, and the heading says why.
+  nowMs += 3_600_000;
+  assert.deepEqual(
+    drawnAs([turns[0], turn("d", "/src/a", 0, { costBasis: "local" })], "cost"),
+    ["s1 unknown", "Cost by the hour Unpriced Less More"],
+  );
 });
 
 test("weeks before the first interaction fill the view, and only it", () => {
@@ -588,7 +824,7 @@ test("weeks before the first interaction fill the view, and only it", () => {
       ["2026-12-20T00:00:00.000Z", false],
     ],
   );
-  const { map } = hourMap(weeks, nowMs, 0);
+  const { map } = hourMap(weeks, nowMs, 0, "interactions");
   assert.equal(map.match(/<div class="week filler">/g)?.length, 3);
   assert.equal(map.match(/<div class="week">/g)?.length, 1);
   // None where there are as many weeks without them, idle ones among them.
@@ -603,7 +839,7 @@ test("weeks before the first interaction fill the view, and only it", () => {
 test("hours from before the history are fainter than those without interactions", () => {
   const weeks = weeksByHour([turn("a", "/src/a", 0)], nowMs, 1);
   const kinds = (fromMs: number): Record<string, number> => {
-    const { map } = hourMap(weeks, nowMs, fromMs);
+    const { map } = hourMap(weeks, nowMs, fromMs, "interactions");
     const count = (kind: string): number =>
       map.split(`<td class="${kind}"`).length - 1;
     return { past: count("past"), none: count("s0"), one: count("s1") };
@@ -634,6 +870,7 @@ test("each week by the hour is a table of its own, with every day named", () => 
     weeksByHour([turn("a", "/src/a", 0)], nowMs, 5),
     nowMs,
     0,
+    "interactions",
   );
   const tables = map.split("<table").slice(1);
   assert.equal(tables.length, 5);
@@ -656,21 +893,22 @@ test("an hour still to come has no square, and one is told by the local clock", 
   process.env.TZ = "America/Los_Angeles";
   nowMs = Date.parse("2026-11-01T18:30:00Z"); // 10:30 AM
   const squares = (turns: Turn[]): number =>
-    hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0).map.match(/<td class="s/g)!
-      .length;
+    hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0, "interactions").map.match(
+      /<td class="s/g,
+    )!.length;
   const both = [
     turn("before", "/src/a", 0, { lastMs: Date.parse("2026-11-01T08:15Z") }),
     turn("after", "/src/a", 0, { lastMs: Date.parse("2026-11-01T09:15Z") }),
   ];
   assert.deepEqual(hoursOf(both).hours, [
-    "2 interactions on Sun, Nov 1, 2026, 01:00 to 02:00\n$2.00",
+    "2 interactions on Sun, Nov 1, 2026, 01:00 to 02:00",
   ]);
   assert.equal(squares(both), 11);
   const spring = turn("spring", "/src/a", 0, {
     lastMs: Date.parse("2026-03-08T10:15Z"),
   });
   assert.deepEqual(hoursOf([spring]).hours, [
-    "1 interaction on Sun, Mar 8, 2026, 03:00 to 04:00\n$1.00",
+    "1 interaction on Sun, Mar 8, 2026, 03:00 to 04:00",
   ]);
   assert.equal(squares([spring]), 7 * 24);
 });
@@ -691,4 +929,58 @@ test("the hours are of the workspace listed, and of all where all are", () => {
   // One with nothing to list has none to show.
   const only = openTab([turn("c", "/src/b", 1, { outputTokens: 0 })]).tab;
   assert.doesNotMatch(body(only), /By the hour|class="hours"/);
+});
+
+/** What the heat maps show: the options picked, what the year adds up to, and
+ *  what the hours say they are. */
+function shades(tab: DrawnTab): (string | undefined)[] {
+  const picked = body(tab).matchAll(
+    /aria-pressed="true" data-measure="(\w+)"/g,
+  );
+  return [
+    [...picked].map(([, measure]) => measure).join(),
+    /<p class="muted heat-foot"><span[^>]*>([^<]*)</.exec(body(tab))?.[1],
+    /<span class="muted">([^<]* the hour) </.exec(body(tab))?.[1],
+  ];
+}
+
+test("both heat maps show what is picked, in every workspace and the next time", () => {
+  setFolders("/src/a");
+  const memory = memento();
+  const turns = [turn("a", "/src/a", 0), turn("b", "/src/b", 60)];
+  const { tab } = openTab(turns, {}, 1, memory);
+  const since = "since Dec 22, 2026";
+  assert.deepEqual(
+    [...body(tab).matchAll(/data-measure="\w+"[^>]*>([^<]*)</g)].map(
+      (m) => m[1],
+    ),
+    ["Interactions", "Input tokens", "Output tokens", "Cost"],
+  );
+  const first = ["interactions", `2 interactions ${since}`, "By the hour"];
+  assert.deepEqual(shades(tab), first);
+
+  const output = [
+    "output",
+    `2.00K output tokens ${since}`,
+    "Output tokens by the hour",
+  ];
+  tab.send({ type: "measure", measure: "output" });
+  assert.deepEqual(shades(tab), output);
+  // It is no pick of a workspace, and picking one leaves it.
+  assert.deepEqual(workspaces(tab), ["* /src/a", "/src/b"]);
+  tab.send({ type: "workspace", path: "/src/b" });
+  assert.deepEqual(shades(tab), output);
+  tab.send({ type: "workspace", path: "/src/b" });
+  assert.deepEqual(shades(tab), output);
+  // Nothing that is no measure counts, whatever object it may be a property of.
+  for (const measure of ["speed", "toString", "", 1, null, undefined]) {
+    tab.send({ type: "measure", measure });
+    assert.deepEqual(shades(tab), output);
+  }
+
+  assert.deepEqual(shades(openTab(turns, {}, 1, memory).tab), output);
+  assert.deepEqual(shades(openTab(turns).tab), first);
+  // One that another version remembered and this one does not have.
+  void memory.update("claudeSpeedometer.heatMapMeasure", "speed");
+  assert.deepEqual(shades(openTab(turns, {}, 1, memory).tab), first);
 });

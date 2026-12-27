@@ -8,7 +8,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fmtCostWindow } from "../format";
-import { installVscodeStub } from "../mockups/vscodeStub";
+import { installVscodeStub, memento } from "../mockups/vscodeStub";
 import { BillingSource, parseProviders } from "../pricing";
 import { CostWindows, Snapshot, Turn, selectRecent } from "../types";
 
@@ -352,7 +352,7 @@ function page(): string {
   const billing = { prices: () => prices } as never;
   const uri = {} as never;
   const panel = opened(
-    new StatsPanel(new SpeedStore(), billing, uri, () => {}),
+    new StatsPanel(new SpeedStore(), billing, uri, memento(), () => {}),
   );
   panel.toggle();
   const { html } = drawn.tabs[drawn.tabs.length - 1].webview;

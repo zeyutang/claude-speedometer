@@ -1,6 +1,6 @@
 // The past year that the stats tab draws its heat map and its workspaces from:
 // which interactions each day and each workspace has, wherever they are kept,
-// and what they cost against the totals.
+// how many tokens they used, and what they cost against the totals.
 
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as assert from "node:assert/strict";
@@ -24,9 +24,10 @@ import {
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "speedometer-activity-"));
 process.env.HOME = HOME;
 after(() => fs.rmSync(HOME, { recursive: true, force: true }));
-const { activityOf, workspaceNames } =
+const { activityOf, sumOf, weeksByHour, workspaceNames } =
   require("../activity") as typeof import("../activity");
 type Activity = import("../activity").Activity;
+type ActivityCell = import("../activity").ActivityCell;
 const { SpeedStore } = require("../store") as typeof import("../store");
 
 const DIR = path.join(HOME, ".claude-speedometer");
@@ -156,6 +157,43 @@ test("a day has every interaction that ended on it by local time, whatever ran i
     "Mon Dec 21 2026": "3 for $7",
     "Tue Dec 22 2026": "3 for at least $10",
   });
+});
+
+test("days and hours have the tokens of all that ran, the cache's among the input", () => {
+  write([
+    turn("2026-12-22T01:10:00Z", {
+      inputTokens: 1,
+      cacheReadTokens: 20,
+      cacheCreationTokens: 300,
+      outputTokens: 4_000,
+    }),
+    // Of any provider, priced or not.
+    turn("2026-12-22T01:50:00Z", { ...priced(), inputTokens: 5 }),
+    // Not an interaction, but its prompt was sent.
+    turn("2026-12-22T02:00:00Z", { inputTokens: 60, outputTokens: 0 }),
+  ]);
+  const activity = drawn();
+  const figures = ({ count, input, output, cost }: ActivityCell) => [
+    count,
+    input,
+    output,
+    cost.usd,
+    cost.lowerBound,
+  ];
+  // Monday by local time, at 5 and 6 PM.
+  const busy = activity.days.filter((day) => day.input > 0);
+  assert.deepEqual(
+    busy.map((day) => [new Date(day.startMs).toDateString(), figures(day)]),
+    [["Mon Dec 21 2026", [2, 386, 4_001, 2, true]]],
+  );
+  const [{ hours }] = weeksByHour(activity.turns, nowMs, 1);
+  assert.deepEqual(figures(hours[24 + 17]), [2, 326, 4_001, 1, true]);
+  assert.deepEqual(figures(hours[24 + 18]), [0, 60, 0, 1, false]);
+  // However they are taken apart, they add up to the same.
+  const whole = figures(sumOf(activity.days));
+  assert.deepEqual(whole, [2, 386, 4_001, 2, true]);
+  assert.deepEqual(figures(sumOf(hours)), whole);
+  assert.deepEqual(figures(sumOf([])), [0, 0, 0, 0, false]);
 });
 
 test("the year is the last 365 days, from the Sunday of the week they start in", () => {

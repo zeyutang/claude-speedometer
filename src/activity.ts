@@ -10,6 +10,7 @@ import {
   bankedCost,
   isListed,
   isUnpriced,
+  promptTokens,
   windowBounds,
 } from "./types";
 
@@ -26,14 +27,17 @@ const LEAST_GAP_USD = 0.005;
 /** A stretch of time, by the interactions that ended in it. */
 export interface ActivityCell {
   count: number;
+  /** Tokens of the prompts sent, which is what the list has as Input. */
+  input: number;
+  output: number;
   cost: CostWindow;
 }
 
 /** One local day of the past year. */
 export interface ActivityDay extends ActivityCell {
   startMs: number;
-  /** Whether part of its cost is that of interactions no longer kept, which
-   *  `count` therefore leaves out. */
+  /** Whether part of its cost is that of interactions no longer kept, which the
+   *  other figures therefore leave out. */
   incomplete: boolean;
 }
 
@@ -96,8 +100,7 @@ export function activityOf(
   const starts = dayStarts(nowMs);
   const days = starts.map((startMs): ActivityDay => ({
     startMs,
-    count: 0,
-    cost: nothing(),
+    ...emptyCell(),
     incomplete: false,
   }));
   const workspaces = new Map<string, WorkspaceActivity>();
@@ -106,9 +109,7 @@ export function activityOf(
   const turns = store.getTurns(starts[0]);
   for (const t of turns) {
     const { usd, add } = costAdder(t);
-    const day = days[indexOfDay(starts, t.lastMs)];
-    if (isListed(t)) day.count += 1;
-    add(day.cost);
+    addTurn(days[indexOfDay(starts, t.lastMs)], t, add);
     const utcDay = Math.floor(t.lastMs / DAY_MS);
     counted.set(utcDay, (counted.get(utcDay) ?? 0) + usd);
 
@@ -164,6 +165,31 @@ function costAdder(t: ListedTurn): {
   return { usd, add };
 }
 
+/** Count a turn in a stretch of time, with what adds its cost. */
+function addTurn(
+  cell: ActivityCell,
+  t: ListedTurn,
+  addCost: (total: CostWindow) => void,
+): void {
+  if (isListed(t)) cell.count += 1;
+  cell.input += promptTokens(t);
+  cell.output += t.outputTokens;
+  addCost(cell.cost);
+}
+
+/** Several stretches of time as one. */
+export function sumOf(cells: readonly ActivityCell[]): ActivityCell {
+  const sum = emptyCell();
+  for (const { count, input, output, cost } of cells) {
+    sum.count += count;
+    sum.input += input;
+    sum.output += output;
+    sum.cost.usd += cost.usd;
+    sum.cost.lowerBound ||= cost.lowerBound;
+  }
+  return sum;
+}
+
 /** The weeks from the first of the past year in which any of `turns` was an
  *  interaction to the last, the oldest first, by the hour each ended in. Ending
  *  there rather than today, they show when a workspace was last worked in. Where
@@ -191,10 +217,7 @@ export function weeksByHour(
       sunday.getMonth(),
       sunday.getDate() + 7 * (from + i),
     ).getTime(),
-    hours: Array.from({ length: 7 * 24 }, () => ({
-      count: 0,
-      cost: nothing(),
-    })),
+    hours: Array.from({ length: 7 * 24 }, emptyCell),
     filler: from + i < first,
   }));
   for (const t of turns) {
@@ -202,8 +225,7 @@ export function weeksByHour(
     const week = weeks[Math.floor(day / 7) - from];
     if (!week) continue;
     const hour = week.hours[(day % 7) * 24 + new Date(t.lastMs).getHours()];
-    if (isListed(t)) hour.count += 1;
-    costAdder(t).add(hour.cost);
+    addTurn(hour, t, costAdder(t).add);
   }
   return weeks;
 }
@@ -214,6 +236,13 @@ const nothing = (): CostWindow => ({
   usd: 0,
   lowerBound: false,
   approximate: false,
+});
+
+const emptyCell = (): ActivityCell => ({
+  count: 0,
+  input: 0,
+  output: 0,
+  cost: nothing(),
 });
 
 const noCosts = (): WorkspaceCosts => ({

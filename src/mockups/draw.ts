@@ -5,7 +5,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { NOW, ZONE, openFolder, sampleRequests, writeHome } from "./sample";
-import { DrawnItem, DrawnTab, installVscodeStub } from "./vscodeStub";
+import { DrawnItem, DrawnTab, installVscodeStub, memento } from "./vscodeStub";
 
 export interface Displays {
   /** The speedometer, with the overlay it shows on hover. */
@@ -107,7 +107,7 @@ async function draw(home: string): Promise<Displays> {
       new SpeedStatusBar(store, billing, StatusBarAlignment.Left, 0),
     );
     const panel = run(
-      new StatsPanel(store, billing, Uri.file(""), (open) =>
+      new StatsPanel(store, billing, Uri.file(""), memento(), (open) =>
         statusBar.setActive(open),
       ),
     );
