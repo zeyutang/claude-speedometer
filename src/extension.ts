@@ -33,6 +33,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   statusBar = new SpeedStatusBar(
     store,
     billing,
+    context.globalState,
     cfg.statusBarAlignment,
     cfg.statusBarPriority
   );
@@ -41,7 +42,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     billing,
     context.extensionUri,
     context.globalState,
-    (visible) => statusBar?.setActive(visible)
+    (visible) => statusBar?.setActive(visible),
+    () => statusBar?.refresh()
   );
 
   // Elect a leader: the window that binds the port runs the receiver and

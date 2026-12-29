@@ -9,6 +9,7 @@ import {
   emptyPriceTable,
   priceTurn,
 } from "./pricing";
+import { Zone, partsOf, startOf } from "./zone";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -467,35 +468,20 @@ export type CostLedger = Pick<
 >;
 
 /** From when up to when each window counts: Today / This Week (Sunday-start) /
- *  This Month / Last Month, with days starting at midnight UTC or at local
- *  midnight. Last Month is the only closed one: bounded above by the first of
- *  this month, it stops growing once the month turns. */
+ *  This Month / Last Month, with days starting at midnight in `zone`. Last Month
+ *  is the only closed one: bounded above by the first of this month, it stops
+ *  growing once the month turns. */
 export function windowBounds(
   nowMs: number,
-  zone: "utc" | "local"
+  zone: Zone
 ): Record<keyof CostWindows, [number, number]> {
-  const now = new Date(nowMs);
-  const [y, m, day, dow] =
-    zone === "utc"
-      ? [
-          now.getUTCFullYear(),
-          now.getUTCMonth(),
-          now.getUTCDate(),
-          now.getUTCDay(),
-        ]
-      : [now.getFullYear(), now.getMonth(), now.getDate(), now.getDay()];
-  // The first instant of a date. A day below 1 rolls back into the previous
-  // month, and month -1 into the previous December.
-  const startOf = (month: number, date: number): number =>
-    zone === "utc"
-      ? Date.UTC(y, month, date)
-      : new Date(y, month, date).getTime();
-  const monthMs = startOf(m, 1);
+  const { year, month, date, weekday } = partsOf(nowMs, zone);
+  const monthMs = startOf(zone, year, month, 1);
   return {
-    today: [startOf(m, day), Infinity],
-    week: [startOf(m, day - dow), Infinity],
+    today: [startOf(zone, year, month, date), Infinity],
+    week: [startOf(zone, year, month, date - weekday), Infinity],
     month: [monthMs, Infinity],
-    lastMonth: [startOf(m - 1, 1), monthMs],
+    lastMonth: [startOf(zone, year, month - 1, 1), monthMs],
   };
 }
 
@@ -503,7 +489,7 @@ export function windowBounds(
 export function costWindows(
   ledger: CostLedger | undefined,
   nowMs: number,
-  zone: "utc" | "local"
+  zone: Zone
 ): CostWindows {
   const { today, week, month, lastMonth } = windowBounds(nowMs, zone);
   return {

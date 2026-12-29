@@ -14,6 +14,7 @@ import {
 } from "./format";
 import { escapeHtml, picker, tip } from "./html";
 import { KeptHistory } from "./retention";
+import { Zone, intlZone, partsOf, startOf } from "./zone";
 
 // The sizes of both maps, in px. A square answers to the pointer along with the
 // gap around it, so that running across squares does not drop the tooltip
@@ -118,9 +119,10 @@ export function yearMap(
   days: readonly ActivityDay[],
   kept: KeptHistory | undefined,
   measure: Measure,
+  zone: Zone,
 ): { map: string; key: string; total: string } {
   const ends = shadeEnds(days, measure);
-  const date = dateFormat();
+  const date = dateFormat(zone);
   const cell = (day: ActivityDay): string => {
     const on = date.format(day.startMs);
     if (hasAny(day)) {
@@ -136,11 +138,15 @@ export function yearMap(
   };
   const map = `<div class="heat-scroll">
           <table class="heat" style="width:${YEAR_MAP_WIDTH}px" aria-label="${MEASURES[measure].name} by day">
-            <thead><tr><td></td>${monthLabels(days)}</tr></thead>
+            <thead><tr><td></td>${monthLabels(days, zone)}</tr></thead>
             <tbody>${rows((weekday) => days.filter((_, i) => i % 7 === weekday).map(cell))}</tbody>
           </table>
         </div>`;
-  return { map, key: legend(days, ends, measure), total: total(days, measure) };
+  return {
+    map,
+    key: legend(days, ends, measure),
+    total: total(days, measure, zone),
+  };
 }
 
 /** What is said of a cost whose interactions are gone. */
@@ -162,33 +168,33 @@ export function costOnlyTitle(parts: string): string {
 
 /** The weeks by the hour, each under its dates, with what they show and what the
  *  shades stand for apart, for the heading. Hours from before the history at
- *  `fromMs` are fainter, like such days. */
+ *  `fromMs` are fainter, like such days. Being times of day, those of UTC say
+ *  that they are. */
 export function hourMap(
   weeks: readonly ActivityWeek[],
   nowMs: number,
+  zone: Zone,
   fromMs: number,
   measure: Measure,
 ): { map: string; key: string } {
   const all = weeks.flatMap((week) => week.hours);
   const ends = shadeEnds(all, measure);
-  const date = dateFormat();
+  const date = dateFormat(zone);
   const hours = Array.from({ length: 24 }, (_, hour) => hour);
+  const isUtc = zone === "utc";
   const cells = (week: ActivityWeek, weekday: number): string[] => {
-    const sunday = new Date(week.startMs);
-    const [y, m, d] = [
-      sunday.getFullYear(),
-      sunday.getMonth(),
-      sunday.getDate() + weekday,
-    ];
-    const day = date.format(new Date(y, m, d));
+    const sunday = partsOf(week.startMs, zone);
+    const startOfHour = (hour: number): number =>
+      startOf(zone, sunday.year, sunday.month, sunday.date + weekday, hour);
+    const day = date.format(startOfHour(0));
     return hours.map((hour) => {
-      const startMs = new Date(y, m, d, hour).getTime();
+      const startMs = startOfHour(hour);
       // An hour still to come has no square, like a day still to come.
       if (startMs > nowMs) return "<td></td>";
       if (startMs < fromMs) return `<td class="past"></td>`;
       const { [weekday * 24 + hour]: at } = week.hours;
       if (!hasAny(at)) return `<td class="s0"></td>`;
-      const when = `${day}, ${clock(hour)} to ${clock(hour + 1)}`;
+      const when = `${day}, ${clock(hour)} to ${clock(hour + 1)}${isUtc ? " UTC" : ""}`;
       return square(kindOf(at, ends, measure), describe(at, when, measure));
     });
   };
@@ -200,7 +206,7 @@ export function hourMap(
     `<div class="week">
           <table class="heat" aria-label="${name} by hour">
             <thead>
-              <tr><td></td><td colspan="24"><span>${weekLabel(week, nowMs)}</span></td></tr>
+              <tr><td></td><td colspan="24"><span>${weekLabel(week, nowMs, zone)}</span></td></tr>
               <tr><td></td>${names.join("")}</tr>
             </thead>
             <tbody>${rows((weekday) => cells(week, weekday))}</tbody>
@@ -214,7 +220,10 @@ export function hourMap(
   const map = `<div class="hours"><div class="fillers">${tables(true)}</div>${tables(false)}</div>`;
   // The heading starts by saying that these are interactions.
   const shown = measure === "interactions" ? "By" : `${name} by`;
-  return { map, key: `${shown} the hour ${legend(all, ends, measure)}` };
+  return {
+    map,
+    key: `${shown} the hour${isUtc ? " (UTC)" : ""} ${legend(all, ends, measure)}`,
+  };
 }
 
 /** A map's rows, one for each day of the week, after its name. */
@@ -306,7 +315,11 @@ function counted(n: number, one: string): string {
 
 /** What the year adds up to, in full on hover where it is rounded, and since when
  *  where it does not go back to its first week. */
-function total(days: readonly ActivityDay[], measure: Measure): string {
+function total(
+  days: readonly ActivityDay[],
+  measure: Measure,
+  zone: Zone,
+): string {
   const { of, say } = MEASURES[measure];
   const year = sumOf(days);
   const [text, full] = [say(year, true), say(year)];
@@ -317,6 +330,7 @@ function total(days: readonly ActivityDay[], measure: Measure): string {
       month: "short",
       day: "numeric",
       year: "numeric",
+      timeZone: intlZone(zone),
     });
     since = `since ${date}`;
   }
@@ -326,20 +340,24 @@ function total(days: readonly ActivityDay[], measure: Measure): string {
 /** What names a day in a hover. Built for each drawing, since a formatter keeps
  *  the time zone it was built in, and only once for all of a map's squares,
  *  building one being slow. */
-function dateFormat(): Intl.DateTimeFormat {
+function dateFormat(zone: Zone): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat("en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: intlZone(zone),
   });
 }
 
 /** A label above the first week that starts in each month, spanning the weeks
  *  that do, or none where that is a single week, which is narrower than it. */
-function monthLabels(days: readonly ActivityDay[]): string {
+function monthLabels(days: readonly ActivityDay[], zone: Zone): string {
   const months: { name: string; weeks: number }[] = [];
-  const format = new Intl.DateTimeFormat("en-US", { month: "short" });
+  const format = new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    timeZone: intlZone(zone),
+  });
   for (let i = 0; i < days.length; i += 7) {
     const name = format.format(days[i].startMs);
     const last = months[months.length - 1];
@@ -355,16 +373,19 @@ function monthLabels(days: readonly ActivityDay[]): string {
 }
 
 /** A week's dates ("Dec 20 to 26"), with the year where it began in another. */
-function weekLabel({ startMs }: ActivityWeek, nowMs: number): string {
-  const first = new Date(startMs);
-  const last = new Date(first);
-  last.setDate(first.getDate() + 6);
-  const sameYear = first.getFullYear() === new Date(nowMs).getFullYear();
+function weekLabel(
+  { startMs }: ActivityWeek,
+  nowMs: number,
+  zone: Zone,
+): string {
+  const { year, month, date } = partsOf(startMs, zone);
+  const saturdayMs = startOf(zone, year, month, date + 6);
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "numeric",
-    year: sameYear ? undefined : "numeric",
-  }).formatRange(first, last);
+    year: year === partsOf(nowMs, zone).year ? undefined : "numeric",
+    timeZone: intlZone(zone),
+  }).formatRange(startMs, saturdayMs);
 }
 
 /** An hour of the day as the list's times have it ("16:00"). */

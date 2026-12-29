@@ -7,15 +7,16 @@ import {
   fmtEffort,
   fmtEndpoint,
   fmtInt,
-  fmtLocalZone,
   fmtModel,
   fmtPricedCost,
   fmtTime,
   fmtTokPerSec,
+  fmtZone,
   isFastModeOn,
   refreshLocalZone,
 } from "./format";
 import { viewOf } from "./types";
+import { Zone } from "./zone";
 
 type Row = [string, string];
 interface Section {
@@ -30,7 +31,8 @@ const MAX_VALUE_WIDTH = 14; // wider values (e.g. a model id) overflow their own
 /**
  * The overlay shown when hovering the speedometer: a rich Markdown box that
  * pops up just above it. Sections render as monospace code blocks sharing one
- * column layout, so values align across every section.
+ * column layout, so values align across every section. Today starts, and the time
+ * is given, in `zone`, as on the stats tab.
  *
  * What it shows changes only with what it reports (a new interaction, rate, day
  * or time zone), never with the time elapsed since: VS Code replaces a hover
@@ -40,7 +42,8 @@ const MAX_VALUE_WIDTH = 14; // wider values (e.g. a model id) overflow their own
  */
 export function buildTooltip(
   store: SpeedStore,
-  billing: BillingService
+  billing: BillingService,
+  zone: Zone
 ): vscode.MarkdownString {
   const md = new vscode.MarkdownString();
   // A trusted MarkdownString that carries interactive command links makes VS Code
@@ -63,7 +66,7 @@ export function buildTooltip(
   }
 
   const v = viewOf(latest, now, billing.prices());
-  const cw = store.getCostWindows(now, "local");
+  const cw = store.getCostWindows(now, zone);
 
   const L: string[] = [];
   L.push("**Claude Code · Latest Interaction**");
@@ -74,7 +77,7 @@ export function buildTooltip(
   // line it set a minimum width that stretched the whole popup. It is the clock
   // time alone, with no "x ago" hint (see above).
   L.push("");
-  L.push(fmtClock(v.lastMs, now));
+  L.push(fmtClock(v.lastMs, now, zone));
 
   const sections: Section[] = [
     {
@@ -112,7 +115,7 @@ export function buildTooltip(
       title: "Cost (estimated)",
       rows: [
         ["Latest Interaction", fmtPricedCost(v.cost)],
-        [`Today (${fmtLocalZone(now)})`, fmtCostWindow(cw.today)],
+        [`Today (${fmtZone(zone, now)})`, fmtCostWindow(cw.today)],
       ],
     },
   ];

@@ -1,8 +1,8 @@
 // The stats tab's views of the history: what the models can be ranked by, and over,
 // what the heat maps can show, their shades and what they say of a day and of an
 // hour, how far back history goes and by whose word, whose interactions the list
-// has, what the page can ask for, and what an interaction read from its month's
-// file shows.
+// has, what the page can ask for, what an interaction read from its month's file
+// shows, and which time zone all of it goes by.
 
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as assert from "node:assert/strict";
@@ -11,10 +11,15 @@ import * as os from "os";
 import * as path from "path";
 import type { ActivityDay } from "../activity";
 import type { Measure } from "../heatMap";
-import { DrawnTab, installVscodeStub, memento } from "../mockups/vscodeStub";
+import {
+  DrawnItem,
+  DrawnTab,
+  installVscodeStub,
+  memento,
+} from "../mockups/vscodeStub";
 import { parseProviders } from "../pricing";
 import { KeptHistory } from "../retention";
-import { Snapshot, Turn, utcDayKey, utcMonthKey } from "../types";
+import { Snapshot, Turn, bankedSplits, utcDayKey, utcMonthKey } from "../types";
 
 // The shared state and the history are under a home directory fixed when these
 // modules load, so they load only once it is a scratch one.
@@ -30,6 +35,8 @@ const { hourMap, yearMap } =
   require("../heatMap") as typeof import("../heatMap");
 const { weeksByHour } = require("../activity") as typeof import("../activity");
 const { StatsPanel } = require("../panel") as typeof import("../panel");
+const { SpeedStatusBar } =
+  require("../statusBar") as typeof import("../statusBar");
 const { SpeedStore } = require("../store") as typeof import("../store");
 type SpeedStore = InstanceType<typeof SpeedStore>;
 
@@ -114,7 +121,8 @@ const rateOf = (usd: number) => ({
 });
 
 /** Open the tab on a history, with a rate of `usd` in force and what VS Code
- *  remembers for the extension. */
+ *  remembers for the extension, as the extension does: the speedometer follows
+ *  what is picked. */
 function openTab(
   turns: Turn[],
   more?: Partial<Snapshot>,
@@ -126,10 +134,19 @@ function openTab(
   const prices = parseProviders(rateOf(usd));
   const billing = { prices: () => prices } as never;
   const uri = {} as never;
-  const panel = new StatsPanel(store, billing, uri, memory, () => {});
-  open.push(panel);
+  const bar = new SpeedStatusBar(store, billing, memory, 1, 0);
+  const panel = new StatsPanel(
+    store,
+    billing,
+    uri,
+    memory,
+    (visible) => bar.setActive(visible),
+    () => bar.refresh(),
+  );
+  open.push(panel, bar);
   panel.toggle();
-  return { store, tab: drawn.tabs[drawn.tabs.length - 1] };
+  const last = <T>(all: T[]): T => all[all.length - 1];
+  return { store, tab: last(drawn.tabs), speedometer: last(drawn.items) };
 }
 
 /** The body the page shows. */
@@ -688,7 +705,7 @@ function mapOf(
       ...(typeof day === "number" ? {} : day),
     };
   });
-  const { map, key, total } = yearMap(days, kept, measure);
+  const { map, key, total } = yearMap(days, kept, measure, "local");
   return key + map + total;
 }
 /** The kind of each of the last `count` days, in order. */
@@ -962,6 +979,20 @@ test("days and costs of which only the cost is left say which versions dropped t
   assert.deepEqual(costs, ["$0.00", "$0.00", "$0.00", "$16.00", "$16.00"]);
 });
 
+/** The map of some interactions by the hour, with at least as many weeks. */
+const hoursDrawn = (
+  turns: Turn[],
+  measure: Measure = "interactions",
+  weeks = 1,
+) =>
+  hourMap(
+    weeksByHour(turns, nowMs, "local", weeks),
+    nowMs,
+    "local",
+    0,
+    measure,
+  );
+
 /** The weeks of some interactions by the hour, as the map has them: the dates of
  *  each, and every hour with any by its hover text, up to the figures it has
  *  beside the one shown. */
@@ -969,7 +1000,7 @@ function hoursOf(
   turns: Turn[],
   measure: Measure = "interactions",
 ): { weeks: string[]; hours: string[] } {
-  const { map } = hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0, measure);
+  const { map } = hoursDrawn(turns, measure);
   return {
     weeks: [...map.matchAll(/<td colspan="24"><span>([^<]*)</g)].map(
       ([, week]) => week.replace(/[\s\u2009]+/g, " "),
@@ -1041,7 +1072,7 @@ test("the hours go by the measure picked too, and say which", () => {
 
   /** The kinds of the hours with any, and what the heading says of them. */
   const drawnAs = (of: Turn[], measure: Measure) => {
-    const { map, key } = hourMap(weeksByHour(of, nowMs, 1), nowMs, 0, measure);
+    const { map, key } = hoursDrawn(of, measure);
     const kinds = [...map.matchAll(/<td class="(\w+)" data-tip/g)];
     const heading = key
       .replace(/<[^>]*>/g, "")
@@ -1075,7 +1106,7 @@ test("the hours go by the measure picked too, and say which", () => {
 
 test("weeks before the first interaction fill the view, and only it", () => {
   const latest = turn("a", "/src/a", 0);
-  const weeks = weeksByHour([latest], nowMs, 4);
+  const weeks = weeksByHour([latest], nowMs, "local", 4);
   assert.deepEqual(
     weeks.map((week) => [new Date(week.startMs).toISOString(), week.filler]),
     [
@@ -1085,7 +1116,7 @@ test("weeks before the first interaction fill the view, and only it", () => {
       ["2026-12-20T00:00:00.000Z", false],
     ],
   );
-  const { map } = hourMap(weeks, nowMs, 0, "interactions");
+  const { map } = hourMap(weeks, nowMs, "local", 0, "interactions");
   // They are in a box of their own, which the page cuts off where the view ends.
   const [fillers, own] = map.split("</div></div>");
   assert.match(fillers, /^<div class="hours"><div class="fillers">/);
@@ -1094,16 +1125,16 @@ test("weeks before the first interaction fill the view, and only it", () => {
   // None where there are as many weeks without them, idle ones among them.
   const before = turn("b", "/src/a", 3 * 7 * 24 * 60);
   assert.deepEqual(
-    weeksByHour([latest, before], nowMs, 4).map((week) => week.filler),
+    weeksByHour([latest, before], nowMs, "local", 4).map((w) => w.filler),
     [false, false, false, false],
   );
-  assert.deepEqual(weeksByHour([], nowMs, 4), []);
+  assert.deepEqual(weeksByHour([], nowMs, "local", 4), []);
 });
 
 test("hours from before the history are fainter than those without interactions", () => {
-  const weeks = weeksByHour([turn("a", "/src/a", 0)], nowMs, 1);
+  const weeks = weeksByHour([turn("a", "/src/a", 0)], nowMs, "local", 1);
   const kinds = (fromMs: number): Record<string, number> => {
-    const { map } = hourMap(weeks, nowMs, fromMs, "interactions");
+    const { map } = hourMap(weeks, nowMs, "local", fromMs, "interactions");
     const count = (kind: string): number =>
       map.split(`<td class="${kind}"`).length - 1;
     return { past: count("past"), none: count("s0"), one: count("s1") };
@@ -1130,12 +1161,7 @@ test("hours from before the history are fainter than those without interactions"
 });
 
 test("each week by the hour is a table of its own, with every other day named", () => {
-  const { map } = hourMap(
-    weeksByHour([turn("a", "/src/a", 0)], nowMs, 5),
-    nowMs,
-    0,
-    "interactions",
-  );
+  const { map } = hoursDrawn([turn("a", "/src/a", 0)], "interactions", 5);
   const tables = map.split("<table").slice(1);
   assert.equal(tables.length, 5);
   for (const table of tables) {
@@ -1160,9 +1186,7 @@ test("an hour still to come has no square, and one is told by the local clock", 
   process.env.TZ = "America/Los_Angeles";
   nowMs = Date.parse("2026-11-01T18:30:00Z"); // 10:30 AM
   const squares = (turns: Turn[]): number =>
-    hourMap(weeksByHour(turns, nowMs, 1), nowMs, 0, "interactions").map.match(
-      /<td class="s/g,
-    )!.length;
+    hoursDrawn(turns).map.match(/<td class="s/g)!.length;
   const both = [
     turn("before", "/src/a", 0, { lastMs: Date.parse("2026-11-01T08:15Z") }),
     turn("after", "/src/a", 0, { lastMs: Date.parse("2026-11-01T09:15Z") }),
@@ -1250,4 +1274,210 @@ test("both heat maps show what is picked, in every workspace and the next time",
   // One that another version remembered and this one does not have.
   void memory.update("claudeSpeedometer.heatMapMeasure", "speed");
   assert.deepEqual(shades(openTab(turns, {}, 1, memory).tab), first);
+});
+
+const LA = "America/Los_Angeles";
+
+/** Interactions at these times, each with what it cost, and how the ledger has
+ *  them by the quarter hour. */
+function ended(...costs: [iso: string, usd: number][]) {
+  const turns = costs.map(([iso, costUsd]) =>
+    turn(iso, "/src/a", (nowMs - Date.parse(iso)) / 60_000, { costUsd }),
+  );
+  return { turns, daySplits: Object.fromEntries(bankedSplits(turns)) };
+}
+
+/** Everything on the tab that a day or a time zone has a part in. */
+function dated(tab: DrawnTab) {
+  const html = body(tab).replace(/\u202f/g, " ");
+  const all = (pattern: RegExp, from = html): string[] =>
+    [...from.matchAll(pattern)].map(([, text]) => text);
+  const part = (pattern: RegExp): string => pattern.exec(html)?.[0] ?? "";
+  const cost = part(/<table class="cost">[^]*?<\/table>/);
+  return {
+    picked: all(/aria-pressed="true" data-zone="(\w+)"/g).join(),
+    latest: all(/<\/span>\s*<span class="muted">([^<]*ago\))</g).join(),
+    totals: all(/<th scope="col">([^<]*)</g, cost).concat(
+      all(/<td>([^<]+)</g, cost),
+    ),
+    workspace: all(
+      />([^<>]*)<\/td>/g,
+      part(/<tr [^>]*data-workspace[^]*?<\/tr>/),
+    ).slice(1),
+    models: ranking(tab).models,
+    year: shades(tab)[1],
+    days: all(/aria-label="(\d+ interactions? on \w+, \w+ \d+), \d+\n/g),
+    hours: all(/aria-label="(\d+ interactions? on [^"\n]*:00[^"\n]*)\n/g),
+    byHour: all(/<span class="muted">(By the hour[^<]*) </g).join(),
+    when: all(/>(When [^<]*)</g).concat(
+      all(/<tr data-key="[^"]*%00[^>]*>\s*<td[^>]*>([^<]*)</g),
+    ),
+  };
+}
+
+/** Today's row in the overlay, and the time of the latest interaction there. */
+function overlay({ tooltip }: DrawnItem): (string | undefined)[] {
+  const text = tooltip.value.replace(/\u202f/g, " ");
+  return [
+    /^Today .*$/m.exec(text)?.[0].replace(/ {2,}/, " "),
+    /tok\/s\n\n(.*)/.exec(text)?.[1],
+  ];
+}
+
+test("all of the tab, and the overlay, go by the time zone picked", () => {
+  process.env.TZ = LA;
+  nowMs = Date.parse("2026-12-23T01:30:00Z"); // 5:30 PM on Tuesday there
+  const { turns, daySplits } = ended(
+    ["2026-12-23T00:10:00Z", 1], // 4:10 PM, already Wednesday in UTC
+    ["2026-12-22T23:00:00Z", 2], // 3 PM
+    ["2026-12-20T07:00:00Z", 4], // 11 PM on Saturday, and Sunday in UTC
+    ["2026-12-01T05:00:00Z", 8], // 9 PM on the last of November
+  );
+  const { tab, speedometer } = openTab(turns, { daySplits });
+  tab.send({ type: "period", period: "today" });
+  const local = {
+    picked: "local",
+    latest: "4:10:00 PM (1h ago)",
+    totals: ["Local (PST)", "$3.00", "$3.00", "$7.00", "$8.00"],
+    workspace: [
+      "12-22 16:10:00",
+      "4",
+      ...["$3.00", "$3.00", "$7.00", "$8.00", "$15.00"],
+    ],
+    models: ["claude-opus-5-6 $3.00"],
+    year: "4 interactions since Nov 30, 2026",
+    days: [
+      "1 interaction on Mon, Nov 30",
+      "2 interactions on Tue, Dec 22",
+      "1 interaction on Sat, Dec 19",
+    ],
+    hours: [
+      "1 interaction on Mon, Nov 30, 2026, 21:00 to 22:00",
+      "1 interaction on Sat, Dec 19, 2026, 23:00 to 24:00",
+      "1 interaction on Tue, Dec 22, 2026, 15:00 to 16:00",
+      "1 interaction on Tue, Dec 22, 2026, 16:00 to 17:00",
+    ],
+    byHour: "By the hour",
+    when: [
+      "When (Local)",
+      "12-22 16:10:00",
+      "12-22 15:00:00",
+      "12-19 23:00:00",
+      "11-30 21:00:00",
+    ],
+  };
+  assert.deepEqual(dated(tab), local);
+  assert.deepEqual(overlay(speedometer), ["Today (PST) $3.00", "4:10:00 PM"]);
+
+  tab.send({ type: "zone", zone: "utc" });
+  assert.deepEqual(dated(tab), {
+    picked: "utc",
+    latest: "00:10:00 UTC (1h ago)",
+    totals: ["UTC", "$1.00", "$7.00", "$15.00", "$0.00"],
+    workspace: [
+      "12-23 00:10:00",
+      "4",
+      ...["$1.00", "$7.00", "$15.00", "$0.00", "$15.00"],
+    ],
+    models: ["claude-opus-5-6 $1.00"],
+    year: "4 interactions since Dec 1, 2026",
+    days: [
+      "1 interaction on Sun, Dec 20",
+      "1 interaction on Tue, Dec 1",
+      "1 interaction on Tue, Dec 22",
+      "1 interaction on Wed, Dec 23",
+    ],
+    hours: [
+      "1 interaction on Tue, Dec 1, 2026, 05:00 to 06:00 UTC",
+      "1 interaction on Sun, Dec 20, 2026, 07:00 to 08:00 UTC",
+      "1 interaction on Tue, Dec 22, 2026, 23:00 to 24:00 UTC",
+      "1 interaction on Wed, Dec 23, 2026, 00:00 to 01:00 UTC",
+    ],
+    byHour: "By the hour (UTC)",
+    when: [
+      "When (UTC)",
+      "12-23 00:10:00",
+      "12-22 23:00:00",
+      "12-20 07:00:00",
+      "12-01 05:00:00",
+    ],
+  });
+  assert.match(body(tab), /data-tip="2026-12-23 00:10:00 UTC"/);
+  assert.deepEqual(overlay(speedometer), ["Today (UTC) $1.00", "00:10:00 UTC"]);
+
+  tab.send({ type: "zone", zone: "local" });
+  assert.deepEqual(dated(tab), local);
+  assert.deepEqual(overlay(speedometer), ["Today (PST) $3.00", "4:10:00 PM"]);
+});
+
+test("the time zone picked is there the next time, and in every window", () => {
+  process.env.TZ = LA;
+  const memory = memento();
+  const { turns, daySplits } = ended(["2026-12-22T14:59:00Z", 1]);
+  const window = () => openTab(turns, { daySplits }, 1, memory);
+  const [one, other] = [window(), window()];
+  const zoneOf = ({ tab, speedometer }: typeof one) => [
+    dated(tab).picked,
+    overlay(speedometer)[0],
+  ];
+  const [local, utc] = [
+    ["local", "Today (PST) $1.00"],
+    ["utc", "Today (UTC) $1.00"],
+  ];
+  assert.deepEqual(zoneOf(one), local);
+  one.tab.send({ type: "zone", zone: "utc" });
+  assert.deepEqual(zoneOf(one), utc);
+  // Another window's, once it draws again, which it does every so often.
+  other.store.emit("update");
+  assert.deepEqual(zoneOf(other), utc);
+  assert.deepEqual(zoneOf(window()), utc);
+
+  // Nothing that is no zone counts, whatever object it may be a property of.
+  for (const zone of ["UTC", "PST", "toString", "", 1, null, undefined]) {
+    one.tab.send({ type: "zone", zone });
+    assert.deepEqual(zoneOf(one), utc);
+  }
+  // It leaves alone what else is picked, and is left alone by it.
+  one.tab.send({ type: "measure", measure: "cost" });
+  one.tab.send({ type: "period", period: "week" });
+  assert.deepEqual(zoneOf(one), utc);
+  one.tab.send({ type: "zone", zone: "local" });
+  assert.deepEqual(zoneOf(one), local);
+  assert.equal(shades(one.tab)[0], "cost");
+  assert.deepEqual(zoneOf(openTab(turns, { daySplits })), local);
+});
+
+test("by UTC, the tab is that of a machine set to UTC, but for what it calls it", () => {
+  const costs = Array.from({ length: 250 }, (_, i): [string, number] => [
+    new Date(nowMs - i * 2_119 * 60_000).toISOString(),
+    i % 7,
+  ]);
+  const { turns, daySplits } = ended(...costs);
+  // Kept for longer than the tab goes back, since how much is kept goes by the
+  // machine's own zone, whichever is picked.
+  const more = { daySplits, retention: { days: 3_650 } };
+  const drawnIn = (tz: string, zone: string): string => {
+    process.env.TZ = tz;
+    const { tab } = openTab(turns, more);
+    tab.send({ type: "zone", zone });
+    tab.send({ type: "ready" });
+    return (
+      body(tab)
+        .replace(
+          /<span class="picker" [^>]*aria-label="Time zone.*?<\/span>/,
+          "",
+        )
+        // The latest interaction's time, of which only the hint is the same.
+        .replace(/(<span class="muted">)[^<(]*(\(just now\)<)/, "$1$2")
+        .replace("When (Local)", "When (UTC)")
+        .replace("Local (UTC)", "UTC")
+        .replace(/ \(UTC\)|(?<=:\d\d) UTC/g, "")
+    );
+  };
+  const expected = drawnIn("UTC", "local");
+  assert.doesNotMatch(expected, /UTC [^<]*<\/button>|Local/);
+  for (const tz of [LA, "Asia/Kolkata", "Pacific/Auckland"]) {
+    assert.equal(drawnIn(tz, "utc"), expected, tz);
+    assert.notEqual(drawnIn(tz, "local"), expected, tz);
+  }
 });

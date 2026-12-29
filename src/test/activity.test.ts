@@ -19,6 +19,7 @@ import {
   turnKey,
   utcMonthKey,
 } from "../types";
+import type { Zone } from "../zone";
 
 // The shared state and the history are under a home directory fixed when these
 // modules load, so they load only once it is a scratch one.
@@ -122,8 +123,8 @@ function file(t: Turn, dir = DIR): void {
   fs.appendFileSync(path.join(dir, "history", month), line);
 }
 
-const drawn = (store = new SpeedStore()): Activity =>
-  activityOf(store, store.getCostWindows(nowMs, "local"), nowMs);
+const drawn = (store = new SpeedStore(), zone: Zone = "local"): Activity =>
+  activityOf(store, store.getCostWindows(nowMs, zone), nowMs, zone);
 /** The days with anything on them, by local date. */
 function days(activity = drawn()): Record<string, string> {
   const busy = activity.days.filter((d) => d.count > 0 || d.cost.usd > 0);
@@ -187,7 +188,7 @@ test("days and hours have the tokens of all that ran, the cache's among the inpu
     busy.map((day) => [new Date(day.startMs).toDateString(), figures(day)]),
     [["Mon Dec 21 2026", [2, 386, 4_001, 2, true]]],
   );
-  const [{ hours }] = weeksByHour(activity.turns, nowMs, 1);
+  const [{ hours }] = weeksByHour(activity.turns, nowMs, "local", 1);
   assert.deepEqual(figures(hours[24 + 17]), [2, 326, 4_001, 1, true]);
   assert.deepEqual(figures(hours[24 + 18]), [0, 60, 0, 1, false]);
   // However they are taken apart, they add up to the same.
@@ -249,6 +250,41 @@ test("each day is right in any time zone, across its clock changes", () => {
       zone,
     );
     fs.rmSync(DIR, { recursive: true });
+  }
+});
+
+test("by UTC, the year is that of a machine set to UTC, whatever this one's zone", () => {
+  const turns = busy(368).map((t, i) => ({ ...t, model: `m${i % 3}` }));
+  write(turns.slice(400), { filed: turns.slice(0, 400) });
+  /** All that the tab draws from the history. */
+  const all = (zone: Zone) => {
+    const store = new SpeedStore();
+    const activity = drawn(store, zone);
+    const windows = ["today", "week", "month", "lastMonth", "year"] as const;
+    return {
+      activity,
+      totals: store.getCostWindows(nowMs, zone),
+      models: windows.map((w) => modelsOf(activity.turns, w, nowMs, zone)),
+      weeks: weeksByHour(activity.turns, nowMs, zone, 12),
+    };
+  };
+  // In the evening in the Americas, and past midnight in UTC, on the first day of
+  // a week, a month and a year by UTC among others.
+  for (const now of [
+    "2026-12-23T01:30Z",
+    "2026-12-20T03:00Z",
+    "2027-01-01T02:00Z",
+  ]) {
+    nowMs = Date.parse(now);
+    process.env.TZ = "UTC";
+    const expected = all("local");
+    for (const zone of [LA, "Pacific/Auckland", "Asia/Kathmandu", "UTC"]) {
+      process.env.TZ = zone;
+      assert.deepEqual(all("utc"), expected, `${zone} at ${now}`);
+    }
+    // While its own days are others.
+    process.env.TZ = LA;
+    assert.notDeepEqual(all("local").totals, expected.totals);
   }
 });
 
@@ -381,12 +417,12 @@ test("the models add up to the totals", () => {
   const activity = drawn(store);
   const totals = store.getCostWindows(nowMs, "local");
   for (const key of ["today", "week", "month", "lastMonth"] as const) {
-    const { cost } = sumOf(modelsOf(activity.turns, key, nowMs));
+    const { cost } = sumOf(modelsOf(activity.turns, key, nowMs, "local"));
     assert.ok(Math.abs(cost.usd - totals[key].usd) < 1e-9, key);
     assert.equal(cost.lowerBound, totals[key].lowerBound, key);
   }
   // And the year to what the days have, a model without a name among them.
-  const year = modelsOf(activity.turns, "year", nowMs);
+  const year = modelsOf(activity.turns, "year", nowMs, "local");
   assert.equal(year.length, 4);
   const [byModel, byDay] = [sumOf(year), sumOf(activity.days)];
   assert.ok(Math.abs(byModel.cost.usd - byDay.cost.usd) < 1e-9);
@@ -411,7 +447,7 @@ test("a model has what ended in the window, by local time", () => {
   ];
   const turns = ends.map((iso, i) => turn(iso, { model: "abcdefgh"[i] }));
   const had = (window: Parameters<typeof modelsOf>[1]): string =>
-    modelsOf(turns, window, nowMs)
+    modelsOf(turns, window, nowMs, "local")
       .map((m) => m.key)
       .join("");
   assert.equal(had("today"), "a");
@@ -449,7 +485,7 @@ test("a model is one whatever the names it is reported under have between them",
     turn(at, { model: "claude-fable-5-1" }),
     turn(at, { model: "claude-fable-5-2[1m]" }),
   ];
-  const models = modelsOf(turns, "today", nowMs);
+  const models = modelsOf(turns, "today", nowMs, "local");
   assert.deepEqual(
     models.map((m) => m.key),
     [model, "claude-fable-5-1", "claude-fable-5-2[1m]"],

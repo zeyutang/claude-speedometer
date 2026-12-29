@@ -103,12 +103,18 @@ async function draw(home: string): Promise<Displays> {
     Date.now = () => NOW;
     await publish();
 
+    const memory = memento();
     const statusBar = run(
-      new SpeedStatusBar(store, billing, StatusBarAlignment.Left, 0),
+      new SpeedStatusBar(store, billing, memory, StatusBarAlignment.Left, 0),
     );
     const panel = run(
-      new StatsPanel(store, billing, Uri.file(""), memento(), (open) =>
-        statusBar.setActive(open),
+      new StatsPanel(
+        store,
+        billing,
+        Uri.file(""),
+        memory,
+        (open) => statusBar.setActive(open),
+        () => statusBar.refresh(),
       ),
     );
     const [item] = drawn.items;

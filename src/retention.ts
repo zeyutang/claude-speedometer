@@ -118,8 +118,9 @@ export function settleAnswer(
  * it is kept.
  *
  * So are this month and the last one, which the stats tab totals, by the days of
- * the local time zone as well as by UTC ones. East of UTC, a local month starts
- * on the last day of the UTC month before, and that one is then kept too.
+ * the local time zone as well as by UTC ones, since either can be picked there at
+ * any time. East of UTC, a local month starts on the last day of the UTC month
+ * before, and that one is then kept too.
  */
 export function firstMonthKept(days: number, nowMs: number): string {
   const now = new Date(nowMs);

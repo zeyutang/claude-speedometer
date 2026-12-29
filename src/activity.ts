@@ -1,7 +1,8 @@
 // What the stats tab's views of the history are drawn from: the past year's
-// interactions by the local day they ended on, by the workspace they ran in, by
-// the model that served them, and week by week by the hour. Every interaction
-// counts, whichever model or provider served it and whichever machine it ran on.
+// interactions by the day they ended on, by the workspace they ran in, by the
+// model that served them, and week by week by the hour. Every interaction counts,
+// whichever model or provider served it and whichever machine it ran on, and days
+// and hours are those of the time zone that the tab goes by.
 
 import { fmtModel } from "./format";
 import { ListedTurn, SpeedStore } from "./store";
@@ -14,6 +15,7 @@ import {
   promptTokens,
   windowBounds,
 } from "./types";
+import { Zone, partsOf, startOf } from "./zone";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -34,7 +36,7 @@ export interface ActivityCell {
   cost: CostWindow;
 }
 
-/** One local day of the past year. */
+/** One day of the past year. */
 export interface ActivityDay extends ActivityCell {
   startMs: number;
   /** Whether part of its cost is that of interactions no longer kept, which the
@@ -46,15 +48,15 @@ export interface ActivityDay extends ActivityCell {
 export interface ActivityWeek {
   /** When its Sunday starts. */
   startMs: number;
-  /** Its hours by local time, 24 for each day. */
+  /** Its hours, 24 for each day. */
   hours: ActivityCell[];
   /** Whether it is one from before the first interaction, there to fill the
    *  view. */
   filler: boolean;
 }
 
-/** A cost over each window that the Cost section totals, by local days, and over
- *  the whole past year. */
+/** A cost over each window that the Cost section totals, and over the whole past
+ *  year. */
 export type WorkspaceCosts = CostWindows & { year: CostWindow };
 
 /** The past year of one workspace. */
@@ -103,9 +105,9 @@ export interface Activity {
 }
 
 /**
- * The past year of all machines. Each interaction costs what it was counted at
- * in the cost ledger, so that the workspaces add up to `totals`, which are the
- * ledger's by local days.
+ * The past year of all machines, by the days of `zone`. Each interaction costs
+ * what it was counted at in the cost ledger, so that the workspaces add up to
+ * `totals`, which are the ledger's by the same days.
  *
  * The ledger can have more than its interactions do: through 1.9.4 they were
  * dropped after 7 days, or past the newest 1,000, and only their days' costs
@@ -116,15 +118,16 @@ export function activityOf(
   store: SpeedStore,
   totals: CostWindows,
   nowMs: number,
+  zone: Zone,
 ): Activity {
-  const starts = dayStarts(nowMs);
+  const starts = dayStarts(nowMs, zone);
   const days = starts.map((startMs): ActivityDay => ({
     startMs,
     ...emptyCell(),
     incomplete: false,
   }));
   const workspaces = new Map<string, WorkspaceActivity>();
-  const bounds = windowBounds(nowMs, "local");
+  const bounds = windowBounds(nowMs, zone);
   const counted = new Map<number, number>(); // USD by UTC day, from the epoch
   const turns = store.getTurns(starts[0]);
   for (const t of turns) {
@@ -156,7 +159,7 @@ export function activityOf(
     if (startMs < starts[0]) continue;
     const gap = usd - (counted.get(startMs / DAY_MS) ?? 0);
     if (gap < LEAST_GAP_USD) continue;
-    // Counted on the local day with most of it, as in the cost windows.
+    // Counted on the day here with most of it, as in the cost windows.
     const day = days[indexOfDay(starts, startMs + DAY_MS / 2)];
     day.cost.usd += gap;
     day.incomplete = true;
@@ -204,11 +207,12 @@ export function modelsOf(
   turns: readonly ListedTurn[],
   window: keyof WorkspaceCosts,
   nowMs: number,
+  zone: Zone,
 ): ModelActivity[] {
   const [fromMs, toMs] =
     window === "year"
       ? [-Infinity, Infinity]
-      : windowBounds(nowMs, "local")[window];
+      : windowBounds(nowMs, zone)[window];
   const models = new Map<string, ModelActivity>();
   for (const t of turns) {
     if (t.lastMs < fromMs || t.lastMs >= toMs) continue;
@@ -277,9 +281,10 @@ export function sumOf(cells: readonly ActivityCell[]): ActivityCell {
 export function weeksByHour(
   turns: readonly ListedTurn[],
   nowMs: number,
+  zone: Zone,
   least: number,
 ): ActivityWeek[] {
-  const starts = dayStarts(nowMs);
+  const starts = dayStarts(nowMs, zone);
   let first = Infinity;
   let last = -Infinity;
   for (const t of turns) {
@@ -290,13 +295,9 @@ export function weeksByHour(
   }
   if (first > last) return [];
   const from = Math.min(first, last + 1 - least);
-  const sunday = new Date(starts[0]);
+  const { year, month, date } = partsOf(starts[0], zone);
   const weeks = Array.from({ length: last + 1 - from }, (_, i) => ({
-    startMs: new Date(
-      sunday.getFullYear(),
-      sunday.getMonth(),
-      sunday.getDate() + 7 * (from + i),
-    ).getTime(),
+    startMs: startOf(zone, year, month, date + 7 * (from + i)),
     hours: Array.from({ length: 7 * 24 }, emptyCell),
     filler: from + i < first,
   }));
@@ -304,7 +305,7 @@ export function weeksByHour(
     const day = indexOfDay(starts, t.lastMs);
     const week = weeks[Math.floor(day / 7) - from];
     if (!week) continue;
-    const hour = week.hours[(day % 7) * 24 + new Date(t.lastMs).getHours()];
+    const hour = week.hours[(day % 7) * 24 + partsOf(t.lastMs, zone).hour];
     addTurn(hour, t, costAdder(t).add);
   }
   return weeks;
@@ -356,16 +357,12 @@ function unplacedOf(
   return some ? costs : undefined;
 }
 
-/** When each local day of the past year starts, up to today. */
-function dayStarts(nowMs: number): number[] {
-  const now = new Date(nowMs);
-  const before = 7 * (WEEKS - 1) + now.getDay();
+/** When each day of the past year starts, up to today. */
+function dayStarts(nowMs: number, zone: Zone): number[] {
+  const { year, month, date, weekday } = partsOf(nowMs, zone);
+  const before = 7 * (WEEKS - 1) + weekday;
   return Array.from({ length: before + 1 }, (_, i) =>
-    new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() - before + i,
-    ).getTime(),
+    startOf(zone, year, month, date - before + i),
   );
 }
 

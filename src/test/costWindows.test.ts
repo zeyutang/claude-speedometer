@@ -135,7 +135,7 @@ const flag = (w: CostWindows, name: "lowerBound" | "approximate"): boolean[] =>
   [w.today, w.week, w.month, w.lastMonth].map((x) => x[name]);
 const NONE = [false, false, false, false];
 
-test("each column counts from midnight in its own time zone", () => {
+test("the totals count from midnight in the time zone they go by", () => {
   withClock(LA, NOW, () => {
     withAggregator((agg) => {
       // Powers of two, so that a total names the turns in it.

@@ -54,6 +54,8 @@ If you already export Claude Code's telemetry to a collector of your own, these 
   Hover it for the breakdown, which a wide enough tab also shows in columns.
 - **Session** is the session's id, which `claude --resume` takes.
   A narrower tab shows only its start, with all of it on hover.
+- **Days** start at midnight in your timezone, or at midnight UTC once you pick it at the top right.
+  The whole tab follows, down to the times it shows, and so does the overlay.
 - **Models** ranks the models you used, at first by what they cost this month.
   Click another column to rank by it, and a button beside the heading for another period, up to the past year.
   Cache Hit is how much of the input was read from the cache.
@@ -70,8 +72,8 @@ The tables shorten what they show, so hover a cell for its full value.
 
 ## Reading the Costs
 
-The stats tab totals your spend for today, this week (from Sunday), this month, and last month, by the days of your current timezone and by UTC days.
-The overlay shows today in your timezone, which its label names (`Today (PST)`).
+The stats tab totals your spend for today, this week (from Sunday), this month, and last month.
+The overlay shows today, and its label names the timezone that it goes by (`Today (PST)`).
 
 | Shown as   | Meaning                                                                                                                               |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------- |

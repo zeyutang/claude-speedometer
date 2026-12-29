@@ -21,6 +21,7 @@ import {
   selectLatest,
   utcMonthKey,
 } from "./types";
+import { Zone } from "./zone";
 
 // A stable, user-visible location shared by every VS Code window. (os.tmpdir()
 // can differ between the extension host and a terminal on macOS, so we avoid it.)
@@ -164,7 +165,7 @@ export class SpeedStore extends EventEmitter {
   }
 
   /** What each machine adds to the cost windows, this one first. */
-  getCosts(nowMs: number, zone: "utc" | "local"): MachineCosts[] {
+  getCosts(nowMs: number, zone: Zone): MachineCosts[] {
     return this.ledgers().map(({ machine, ledger }) => ({
       machine,
       windows: costWindows(ledger, nowMs, zone),
@@ -197,7 +198,7 @@ export class SpeedStore extends EventEmitter {
 
   /** Cost of all machines summed over today / this week (from Sunday) / this
    *  month / last month, in USD, with days starting at midnight in `zone`. */
-  getCostWindows(nowMs: number, zone: "utc" | "local"): CostWindows {
+  getCostWindows(nowMs: number, zone: Zone): CostWindows {
     return addWindows(this.getCosts(nowMs, zone).map((part) => part.windows));
   }
 

@@ -2,6 +2,7 @@ import * as os from "os";
 import * as path from "path";
 import { PricedCost } from "./pricing";
 import { CostWindow } from "./types";
+import { Zone, intlZone, partsOf } from "./zone";
 
 // Built once: toLocaleString builds a formatter on every call, some 10
 // microseconds each, which made fmtInt and fmtCost most of the cost of drawing
@@ -124,9 +125,13 @@ export function fmtLocalZone(ms: number): string {
   const name = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" })
     .formatToParts(ms)
     .find((part) => part.type === "timeZoneName");
-  // Intl writes an offset from GMT, where the stats tab names its other column
-  // UTC.
+  // Intl writes an offset from GMT, where the other zone to pick is named UTC.
   return name?.value.replace(/^GMT(?=[+-])/, "UTC") ?? "-";
+}
+
+/** The name of a zone at an instant: "UTC", or see {@link fmtLocalZone}. */
+export function fmtZone(zone: Zone, ms: number): string {
+  return zone === "utc" ? "UTC" : fmtLocalZone(ms);
 }
 
 /** A path as shown in the UI, from the home directory where it is inside it. */
@@ -190,80 +195,85 @@ export function fmtAgo(ms: number): string {
   return `${h}h ago`;
 }
 
+const twoDigits = (n: number): string => String(n).padStart(2, "0");
+
+/** A time of day: "2:30 PM", or "22:30 UTC", which says that it is not local and
+ *  is in the 24 hours that such a time is commonly given in. */
+function fmtTimeOfDay(ms: number, zone: Zone, seconds = false): string {
+  if (zone === "utc") {
+    const { hour, minute, second } = partsOf(ms, zone);
+    const parts = seconds ? [hour, minute, second] : [hour, minute];
+    return `${parts.map(twoDigits).join(":")} UTC`;
+  }
+  return new Date(ms).toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    second: seconds ? "2-digit" : undefined,
+  });
+}
+
+/** A date, "Jun 12", with its year where asked for, "Jun 12, 2026". */
+function fmtDate(ms: number, zone: Zone, year = false): string {
+  return new Date(ms).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: year ? "numeric" : undefined,
+    timeZone: intlZone(zone),
+  });
+}
+
+function isSameDay(ms: number, otherMs: number, zone: Zone): boolean {
+  const [a, b] = [partsOf(ms, zone), partsOf(otherMs, zone)];
+  return a.year === b.year && a.month === b.month && a.date === b.date;
+}
+
 /** Absolute wall-clock time of an event: time-of-day (with seconds) for today,
  *  "Jun 12, 2:30 PM" for earlier days. Unlike a relative "x ago", this never
  *  goes stale between renders. */
-export function fmtClock(ms: number, nowMs: number): string {
+export function fmtClock(ms: number, nowMs: number, zone: Zone): string {
   if (!Number.isFinite(ms) || ms <= 0) return "-";
-  const d = new Date(ms);
-  const now = new Date(nowMs);
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) {
-    return d.toLocaleTimeString("en-US", {
-      hour: "numeric",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  }
-  const date = d.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-  });
-  const time = d.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  return `${date}, ${time}`;
+  return isSameDay(ms, nowMs, zone)
+    ? fmtTimeOfDay(ms, zone, true)
+    : `${fmtDate(ms, zone)}, ${fmtTimeOfDay(ms, zone)}`;
 }
 
 /** How far something goes, to the minute: "10:31 AM" for today, "Dec 22, 10:31
  *  AM" for another day of the year, and "Dec 22, 2025" for an earlier one. */
-export function fmtUpTo(ms: number, nowMs: number): string {
-  const at = new Date(ms);
-  const now = new Date(nowMs);
-  const day: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
-  if (at.getFullYear() !== now.getFullYear()) {
-    return at.toLocaleDateString("en-US", { ...day, year: "numeric" });
+export function fmtUpTo(ms: number, nowMs: number, zone: Zone): string {
+  if (partsOf(ms, zone).year !== partsOf(nowMs, zone).year) {
+    return fmtDate(ms, zone, true);
   }
-  const time = at.toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  return at.toDateString() === now.toDateString()
-    ? time
-    : `${at.toLocaleDateString("en-US", day)}, ${time}`;
+  const time = fmtTimeOfDay(ms, zone);
+  return isSameDay(ms, nowMs, zone) ? time : `${fmtDate(ms, zone)}, ${time}`;
 }
 
-/** Fixed-width local timestamp "YYYY-MM-DD HH:MM:SS" (24-hour). The uniform
- *  length keeps tabular rows aligned; unlike {@link fmtClock} it never
- *  abbreviates or switches format across days. */
-export function fmtTimestamp(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "-";
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return (
-    `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
-    `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-  );
+/** Fixed-width timestamp "YYYY-MM-DD HH:MM:SS" (24-hour), followed by "UTC" where
+ *  it is not local. The uniform length keeps tabular rows aligned; unlike
+ *  {@link fmtClock} it never abbreviates or switches format across days. */
+export function fmtTimestamp(ms: number, zone: Zone): string {
+  const short = fmtTimestampShort(ms, zone);
+  if (short === "-") return short;
+  const stamp = `${partsOf(ms, zone).year}-${short}`;
+  return zone === "utc" ? `${stamp} UTC` : stamp;
 }
 
 /** {@link fmtTimestamp} without the year: "MM-DD HH:MM:SS". The stats tab goes
  *  back a year, the newest first, so the year is the one part of the stamp that
  *  seldom tells anything, and dropping it buys a column's worth of width.
- *  Callers pair it with the full stamp on hover. */
-export function fmtTimestampShort(ms: number): string {
-  const full = fmtTimestamp(ms);
-  return full === "-" ? full : full.slice(5);
+ *  Callers pair it with the full stamp on hover, which also says when it is in
+ *  UTC. */
+export function fmtTimestampShort(ms: number, zone: Zone): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "-";
+  const { month, date, hour, minute, second } = partsOf(ms, zone);
+  const day = [month + 1, date].map(twoDigits).join("-");
+  return `${day} ${[hour, minute, second].map(twoDigits).join(":")}`;
 }
 
 /** Absolute time plus a relative hint: "2:34:05 PM (5s ago)". The absolute part
  *  is the source of truth; the relative part stays current only if the caller
  *  re-renders periodically, as the stats tab does. The overlay must not use it
  *  (see buildTooltip). */
-export function fmtWhen(ms: number, nowMs: number): string {
+export function fmtWhen(ms: number, nowMs: number, zone: Zone): string {
   if (!Number.isFinite(ms) || ms <= 0) return "-";
-  return `${fmtClock(ms, nowMs)} (${fmtAgo(Math.max(0, nowMs - ms))})`;
+  return `${fmtClock(ms, nowMs, zone)} (${fmtAgo(Math.max(0, nowMs - ms))})`;
 }

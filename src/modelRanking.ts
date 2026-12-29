@@ -23,8 +23,8 @@ import {
   tip,
 } from "./html";
 
-/** What the ranking can go over: the windows of the Cost section, by local days,
- *  and the whole past year. */
+/** What the ranking can go over: the windows of the Cost section, and the whole
+ *  past year. */
 export type Period = keyof WorkspaceCosts;
 
 const PERIODS: Record<Period, string> = {

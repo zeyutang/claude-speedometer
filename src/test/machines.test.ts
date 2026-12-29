@@ -352,7 +352,14 @@ function page(): string {
   const billing = { prices: () => prices } as never;
   const uri = {} as never;
   const panel = opened(
-    new StatsPanel(new SpeedStore(), billing, uri, memento(), () => {}),
+    new StatsPanel(
+      new SpeedStore(),
+      billing,
+      uri,
+      memento(),
+      () => {},
+      () => {},
+    ),
   );
   panel.toggle();
   const { html } = drawn.tabs[drawn.tabs.length - 1].webview;

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The stats tab now goes by one timezone at a time: yours, or UTC once you pick it at the top right.
+  The cost totals, the models, both heat maps, the workspaces, and every time shown follow it, and so does the overlay.
+  The Cost section therefore has one column, where it had one for each, and your pick is remembered.
+- The ranking of the models now fits beside the cost totals in a narrower tab.
+
 ## 1.9.8
 
 - The stats tab now ranks the models you used, by their cost, interactions, tokens, cache hit rate, or speed, over today, this week, this month, last month, or the past year.

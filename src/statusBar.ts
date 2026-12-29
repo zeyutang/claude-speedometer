@@ -4,6 +4,7 @@ import { SpeedStore } from "./store";
 import { fmtTokPerSecFixed } from "./format";
 import { viewOf } from "./types";
 import { buildTooltip } from "./tooltip";
+import { pickedZone } from "./zone";
 
 /**
  * The speedometer in the status bar. Reads the shared store, so every window
@@ -11,10 +12,11 @@ import { buildTooltip } from "./tooltip";
  * toggles the solid (highlighted) vs hollow (plain) appearance.
  */
 // How often to rebuild the overlay between interactions, so that a new day or
-// time zone reaches it: at local midnight Today's cost starts over and the
-// interaction's time gains its date. Nothing else in it moves with the clock
-// (see buildTooltip), and VS Code ignores a tooltip equal to the one it has, so
-// the rebuilds in between leave an open overlay alone.
+// time zone reaches it, one picked in another window's stats tab included: at
+// midnight Today's cost starts over and the interaction's time gains its date.
+// Nothing else in it moves with the clock (see buildTooltip), and VS Code ignores
+// a tooltip equal to the one it has, so the rebuilds in between leave an open
+// overlay alone.
 const REFRESH_MS = 60_000;
 
 // The speedometer's id. VS Code numbers an item created without one per
@@ -33,6 +35,7 @@ export class SpeedStatusBar {
   constructor(
     private readonly store: SpeedStore,
     private readonly billing: BillingService,
+    private readonly memory: vscode.Memento,
     alignment: vscode.StatusBarAlignment,
     priority: number
   ) {
@@ -60,8 +63,9 @@ export class SpeedStatusBar {
     this.render();
   }
 
-  /** Rebuild outside the usual triggers, for a change (an edited price table)
-   *  that alters the hover without altering the shared state. */
+  /** Rebuild outside the usual triggers, for a change (an edited price table, or
+   *  another time zone picked) that alters the hover without altering the shared
+   *  state. */
   refresh(): void {
     this.render();
   }
@@ -98,7 +102,11 @@ export class SpeedStatusBar {
     item.backgroundColor = this.active
       ? new vscode.ThemeColor("statusBarItem.warningBackground")
       : undefined;
-    item.tooltip = buildTooltip(this.store, this.billing);
+    item.tooltip = buildTooltip(
+      this.store,
+      this.billing,
+      pickedZone(this.memory)
+    );
   }
 
   dispose(): void {

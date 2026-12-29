@@ -29,6 +29,7 @@ import {
   escapeHtml,
   inputBreakdown,
   marksOf,
+  picker,
   speedCell,
   tip,
 } from "./html";
@@ -75,6 +76,7 @@ import {
   viewOf,
 } from "./types";
 import { isWithinDir } from "./workspace";
+import { Zone, isZone, pickZone, pickedZone } from "./zone";
 
 /**
  * The stats tab opened by clicking the speedometer. Opens in the active editor
@@ -92,13 +94,14 @@ const REFRESH_MS = 10_000;
 // which carries every row, small.
 const LIST_ROWS = 200;
 
-/** One column of a table: (1) its header, (2) whether it holds a figure, which
- *  right-aligns it, (3) its width in px, which a column of free text leaves out
- *  so as to share what the others leave of the viewport, (4) whether it shows
- *  only in a wide table, and (5) the width it takes instead in a table wide
- *  enough to show the whole of its text. */
+/** One column of a table: (1) its header, by the time zone that the tab goes by
+ *  where it names that, (2) whether it holds a figure, which right-aligns it,
+ *  (3) its width in px, which a column of free text leaves out so as to share
+ *  what the others leave of the viewport, (4) whether it shows only in a wide
+ *  table, and (5) the width it takes instead in a table wide enough to show the
+ *  whole of its text. */
 interface Column {
-  head: string;
+  head: string | Record<Zone, string>;
   num?: boolean;
   width?: number;
   wide?: boolean;
@@ -139,7 +142,10 @@ const WORKSPACE_COLUMNS: Column[] = [
 // split Input as its hover does, and show only where the table can spare them,
 // and past that the whole of the session shows too (see `listCss`).
 const LIST_COLUMNS: Column[] = [
-  { head: "When (Local)", width: 106 + ROW_INSET },
+  {
+    head: { local: "When (Local)", utc: "When (UTC)" },
+    width: 106 + ROW_INSET,
+  },
   { head: "Session", width: 74, full: 278 },
   { head: "Model | Effort" },
   { head: "Input", num: true, width: 50 },
@@ -163,6 +169,7 @@ const ALL_COLUMNS: Column[] = [
 
 // What was last picked is remembered under these for the next time the tab opens:
 // what the heat maps show, what the models are ranked by, and over which window.
+// The time zone, which the overlay goes by as well, is remembered in `./zone`.
 const MEASURE_KEY = "claudeSpeedometer.heatMapMeasure";
 const RANK_KEY = "claudeSpeedometer.modelRank";
 const PERIOD_KEY = "claudeSpeedometer.modelPeriod";
@@ -187,30 +194,32 @@ function widthOf(columns: Column[], free: number): number {
   return columns.reduce((sum, c) => sum + (c.width ?? free), 0);
 }
 
-// What the cost totals take across, which is at most some 310px, and the gap to
-// what is beside them. That is the ranking of the models in a tab as wide as
-// TWO_COLUMNS_WIDTH, and the heat map in one as wide as TWO_BY_TWO_WIDTH, where
-// the ranking is above the heat map and beside the latest interaction.
-const TOTALS_WIDTH = 310;
-const OVERVIEW_GAP = 56;
+// What the cost totals take across, which is at most some 200px, and the gap to
+// the ranking of the models, which is beside them in a tab as wide as
+// TWO_COLUMNS_WIDTH.
+const TOTALS_WIDTH = 200;
+const TOTALS_GAP = 56;
 const TWO_COLUMNS_WIDTH =
-  TOTALS_WIDTH + OVERVIEW_GAP + RANKING_MIN_WIDTH - 2 * ROW_INSET;
-const TWO_BY_TWO_WIDTH = TOTALS_WIDTH + OVERVIEW_GAP + YEAR_MAP_WIDTH;
+  TOTALS_WIDTH + TOTALS_GAP + RANKING_MIN_WIDTH - 2 * ROW_INSET;
+
+// What the latest interaction takes across, for its title and a time as long as
+// "20:48:48 UTC (59m ago)" (355px) to stay on one line, and the gap to the
+// ranking, which is beside it instead in a tab as wide as TWO_BY_TWO_WIDTH. The
+// totals are below it there, with the heat map beside them.
+const LATEST_WIDTH = 356;
+const LATEST_GAP = 10;
+const TWO_BY_TWO_WIDTH = LATEST_WIDTH + LATEST_GAP + YEAR_MAP_WIDTH;
 
 // The width of the tab from which the ranking has all of its columns. It goes by
 // the tab rather than by the table, which has the room for them in a tab just too
 // narrow for two columns as well, so that widening the tab takes none away again.
 const FULL_RANKING_WIDTH =
-  TOTALS_WIDTH + OVERVIEW_GAP + RANKING_FULL_WIDTH - 2 * ROW_INSET;
+  LATEST_WIDTH + LATEST_GAP + RANKING_FULL_WIDTH - 2 * ROW_INSET;
 
-// The room that the latest interaction has there, which reaches into the gap, for
-// its title and "12:35:48 PM (59m ago)" (348px) to stay on one line.
-const LATEST_WIDTH = 350;
-
-/** A table's column widths and header row, the same on every redraw. A wide
- *  column's col and header carry the class that hides them until the table is
- *  wide, as its cell in each row does. */
-function tableHead(columns: Column[]): string {
+/** A table's column widths and header row, which change only with the time zone.
+ *  A wide column's col and header carry the class that hides them until the table
+ *  is wide, as its cell in each row does. */
+function tableHead(columns: Column[], zone: Zone): string {
   return [
     "<colgroup>",
     ...columns.map((c) => {
@@ -223,14 +232,12 @@ function tableHead(columns: Column[]): string {
     ...columns.map((c) => {
       const names = [c.num ? "num" : "", c.wide ? "wide" : ""].filter(Boolean);
       const cls = names.length > 0 ? ` class="${names.join(" ")}"` : "";
-      return `<th${cls}>${escapeHtml(c.head)}</th>`;
+      const head = typeof c.head === "string" ? c.head : c.head[zone];
+      return `<th${cls}>${escapeHtml(head)}</th>`;
     }),
     "</tr></thead>",
   ].join("");
 }
-const WORKSPACES_HEAD = tableHead(WORKSPACE_COLUMNS);
-const LIST_HEAD = tableHead(LIST_COLUMNS);
-const ALL_HEAD = tableHead(ALL_COLUMNS);
 
 /** The styles that go by the widths of a list's columns: its least width, below
  *  which it scrolls sideways, and the widths of its box from which it shows its
@@ -259,12 +266,14 @@ interface ShownWorkspace extends WorkspaceActivity {
   open: boolean;
 }
 
-/** What the page sends: that it has loaded, what the heat maps were picked to
- *  show, what the models were picked to be ranked by, or over, the workspace
- *  clicked in the table, by its path, or that older interactions were asked
- *  for. */
+/** What the page sends: that it has loaded, the time zone picked for all of the
+ *  tab, what the heat maps were picked to show, what the models were picked to be
+ *  ranked by, or over, the workspace clicked in the table, by its path, or that
+ *  older interactions were asked for. */
 interface PageMessage {
-  type?: "ready" | "measure" | "rank" | "period" | "workspace" | "older";
+  type?:
+    "ready" | "zone" | "measure" | "rank" | "period" | "workspace" | "older";
+  zone?: unknown;
   measure?: unknown;
   rank?: unknown;
   period?: unknown;
@@ -296,6 +305,7 @@ export class StatsPanel {
     private readonly extensionUri: vscode.Uri,
     private readonly memory: vscode.Memento,
     private readonly onVisibilityChange: (visible: boolean) => void,
+    private readonly onZonePick: () => void,
   ) {
     this.store.on("update", () => this.redraw());
   }
@@ -319,6 +329,7 @@ export class StatsPanel {
     // otherwise show that first render until the next change.
     this.panel.webview.onDidReceiveMessage((msg: PageMessage) => {
       if (msg?.type === "ready") this.redraw(true);
+      else if (msg?.type === "zone") this.goBy(msg.zone);
       else if (msg?.type === "measure") this.shadeBy(msg.measure);
       else if (msg?.type === "rank") this.rankBy(msg.rank);
       else if (msg?.type === "period") this.rankOver(msg.period);
@@ -363,6 +374,15 @@ export class StatsPanel {
    *  that alters what is rendered without altering the shared state. */
   refresh(): void {
     this.redraw();
+  }
+
+  /** Have days start, and times given, in the time zone picked on the page, in
+   *  the tab and in the overlay, from now on. */
+  private goBy(zone: unknown): void {
+    if (!isZone(zone)) return;
+    pickZone(this.memory, zone);
+    this.redraw();
+    this.onZonePick();
   }
 
   /** Shade the heat maps by what was picked on the page, now and the next time
@@ -454,7 +474,7 @@ export class StatsPanel {
     return `
       <div class="head">
         <span class="title">Claude Code · Latest Interaction</span>
-        <span class="muted">${fmtWhen(v.lastMs, now)}</span>
+        <span class="muted">${fmtWhen(v.lastMs, now, pickedZone(this.memory))}</span>
       </div>
 
       <div class="hero">
@@ -468,27 +488,27 @@ export class StatsPanel {
   /** The totals and the interactions of every machine counted, with what is said
    *  of the `latest` on this one ahead of them. */
   private renderAll(latest: string, now: number): string {
-    const cost = {
-      local: this.store.getCosts(now, "local"),
-      utc: this.store.getCosts(now, "utc"),
-    };
+    const zone = pickedZone(this.memory);
+    const costs = this.store.getCosts(now, zone);
     const activity = activityOf(
       this.store,
-      addWindows(cost.local.map((part) => part.windows)),
+      addWindows(costs.map((part) => part.windows)),
       now,
+      zone,
     );
     const { retention } = this.store.getSnapshot() ?? {};
     const kept = keptHistory(retention, cleanupPeriodDays(), now);
-    const year = yearMap(activity.days, kept, this.measure);
-    const models = modelsOf(activity.turns, this.period, now);
+    const year = yearMap(activity.days, kept, this.measure, zone);
+    const models = modelsOf(activity.turns, this.period, now, zone);
     return `
       <div class="overview">
-        <div class="latest">${latest}
+        <div class="latest">
+          ${zonePicker(zone, now)}${latest}
         </div>
         <hr />
         <div class="costs">
           <h3>Cost</h3>
-          ${costTable(cost, now)}${machinesLine(this.store.getMachines(), now)}
+          ${costTable(costs, zone, now)}${machinesLine(this.store.getMachines(), now, zone)}
         </div>
         <hr />
         <div class="models">
@@ -510,7 +530,7 @@ export class StatsPanel {
 
       <hr />
       <h3>Workspaces</h3>
-      ${this.renderWorkspaces(activity, now, kept)}
+      ${this.renderWorkspaces(activity, now, zone, kept)}
       <p class="muted note">An interaction is one prompt's API calls to one
       model, so a helper call on another model, such as the Haiku call that
       names a session, counts as its own. Those of every Claude Code session in
@@ -521,11 +541,11 @@ export class StatsPanel {
       reads and writes included, with the breakdown on hover, and in columns of
       its own once the tab is wide enough. Request Time adds up how long each
       call took. Cost totals accrue from when telemetry was enabled. Days start
-      at midnight in your time zone, or at midnight UTC in the column that says
-      so, and weeks on Sunday. Interactions Claude Code cannot price are costed
-      from configured rates, and hovering such a cost says where its figure came
-      from. One with no rate reads "unpriced", and any total that includes it is
-      marked \u2265.</p>`;
+      at midnight in your time zone, or at midnight UTC once that is picked at
+      the top right, and weeks on Sunday. Interactions Claude Code cannot price
+      are costed from configured rates, and hovering such a cost says where its
+      figure came from. One with no rate reads "unpriced", and any total that
+      includes it is marked \u2265.</p>`;
   }
 
   /** The table of workspaces, and below it the interactions of one, or of all:
@@ -533,6 +553,7 @@ export class StatsPanel {
   private renderWorkspaces(
     activity: Activity,
     now: number,
+    zone: Zone,
     kept: KeptHistory | undefined,
   ): string {
     const workspaces = arrange(activity.workspaces);
@@ -549,18 +570,20 @@ export class StatsPanel {
     const names = listed
       ? undefined
       : new Map(workspaces.map((w) => [w.path, w.name]));
-    const weeks = weeksByHour(turns, now, WEEKS_IN_VIEW);
+    const weeks = weeksByHour(turns, now, zone, WEEKS_IN_VIEW);
     const from = Math.max(activity.days[0].startMs, kept?.fromMs ?? 0);
     const hours =
-      weeks.length > 0 ? hourMap(weeks, now, from, this.measure) : undefined;
+      weeks.length > 0
+        ? hourMap(weeks, now, zone, from, this.measure)
+        : undefined;
     // Another list is another element to the page, and so starts at its top, and
     // its hours at the latest. No path is only a star.
     const id = escapeHtml(listed?.path ?? "*");
     return `<div class="table-scroll workspaces-scroll">
         <table class="rows workspaces">
-          ${WORKSPACES_HEAD}
+          ${tableHead(WORKSPACE_COLUMNS, zone)}
           <tbody>${workspaces
-            .map((w) => workspaceRow(w, w === listed))
+            .map((w) => workspaceRow(w, w === listed, zone))
             .join("")}${unplaced ? unplacedRow(unplaced) : ""}</tbody>
         </table>
       </div>
@@ -572,9 +595,9 @@ export class StatsPanel {
       ${hours ? `<div class="heat-scroll hours-scroll" data-key="${id}">${hours.map}</div>` : ""}
       <div class="table-scroll list-scroll" data-key="${id}">
         <table class="rows list ${listed ? "of-one" : "of-all"}">
-          ${listed ? LIST_HEAD : ALL_HEAD}
+          ${tableHead(listed ? LIST_COLUMNS : ALL_COLUMNS, zone)}
           <tbody>${interactions
-            .map((t) => interactionRow(t, now, prices, names))
+            .map((t) => interactionRow(t, now, zone, prices, names))
             .join("")}</tbody>
         </table>
         ${older > 0 ? `<button type="button" class="older" data-older>Show older interactions (${fmtInt(older)} more)</button>` : ""}
@@ -649,7 +672,7 @@ function windowFolders(): string[] {
 /** A workspace's row: its name and where its folder is, with the full path on
  *  hover and the machines it was worked in on where another is among them, when
  *  it was last active, how many interactions it had, and what they cost. */
-function workspaceRow(w: ShownWorkspace, listed: boolean): string {
+function workspaceRow(w: ShownWorkspace, listed: boolean, zone: Zone): string {
   const key = escapeHtml(w.path);
   const hover = [
     w.path || UNKNOWN_WORKSPACE,
@@ -659,7 +682,7 @@ function workspaceRow(w: ShownWorkspace, listed: boolean): string {
   const open = w.open ? `<span class="here">this window</span>` : "";
   return `<tr data-key="${key}" data-workspace="${key}"${listed ? ` class="listed"` : ""}>
           <td${tip(hover.filter(Boolean).join("\n"))}><div class="workspace"><button type="button" aria-pressed="${listed}">${escapeHtml(w.name)}</button>${open}<span class="in">${escapeHtml(fmtPath(parentOf(w.path)))}</span></div></td>
-          <td${tip(fmtTimestamp(w.lastMs))}>${fmtTimestampShort(w.lastMs)}</td>
+          <td${tip(fmtTimestamp(w.lastMs, zone))}>${fmtTimestampShort(w.lastMs, zone)}</td>
           <td class="num">${fmtInt(w.count)}</td>
           ${costCells(w.costs)}
         </tr>`;
@@ -708,6 +731,7 @@ function machinesOf(turns: readonly ListedTurn[]): string {
 function interactionRow(
   t: ListedTurn,
   now: number,
+  zone: Zone,
   prices: PriceTable,
   names?: Map<string, string>,
 ): string {
@@ -746,7 +770,7 @@ function interactionRow(
   // makes the NUL separators safe in an attribute.
   const key = encodeURIComponent(rowKey(t));
   return `<tr data-key="${key}">
-          <td${tip(fmtTimestamp(v.lastMs))}>${fmtTimestampShort(v.lastMs)}</td>${workspace}
+          <td${tip(fmtTimestamp(v.lastMs, zone))}>${fmtTimestampShort(v.lastMs, zone)}</td>${workspace}
           <td class="session"${sessionTip ? tip(sessionTip) : ""}>${session}</td>
           <td${tip(modelDetail(v))}>${escapeHtml(model)}</td>
           <td class="num"${tip(inputHover(v))}>${input}</td>
@@ -759,13 +783,6 @@ function interactionRow(
           <td class="num">${speedCell(v.totalMs > 0 ? v.totalTokPerSec : undefined)}</td>
           <td class="num"${costTip ? tip(costTip) : ""}>${fmtPricedCost(v.cost)}</td>
         </tr>`;
-}
-
-/** What each machine adds to the cost windows with days starting at local
- *  midnight, and at midnight UTC. */
-interface CostByZone {
-  local: MachineCosts[];
-  utc: MachineCosts[];
 }
 
 // The Cost section's rows, in order: each window's label and its field.
@@ -789,21 +806,47 @@ const UNKNOWN_WORKSPACE =
   "Interactions of sessions whose transcript was not found, which is where " +
   "the folder a session runs in is read from.";
 
-/** The Cost section: each window's total by local days, under a header that
- *  names the time zone, beside its total by UTC days, of all machines. */
-function costTable(cost: CostByZone, nowMs: number): string {
+/** A time zone as the tab names it: "Local (PST)" or "UTC". */
+function zoneName(zone: Zone, nowMs: number): string {
+  return zone === "utc" ? "UTC" : `Local (${escapeHtml(fmtLocalZone(nowMs))})`;
+}
+
+/** Buttons that pick the time zone that all of the tab goes by, and the overlay
+ *  with it. */
+function zonePicker(picked: Zone, nowMs: number): string {
+  const where = "in all of this tab and in the speedometer's overlay";
+  return picker(
+    "zone",
+    "Time zone of the days and times",
+    [
+      [
+        "local",
+        zoneName("local", nowMs),
+        `Start days at midnight in your time zone and show times in it, ${where}.`,
+      ],
+      [
+        "utc",
+        zoneName("utc", nowMs),
+        `Start days at midnight UTC and show times in UTC, ${where}.`,
+      ],
+    ],
+    picked,
+  );
+}
+
+/** The Cost section: each window's total of all machines, under a header that
+ *  names the time zone that its days are in. */
+function costTable(costs: MachineCosts[], zone: Zone, nowMs: number): string {
   const rows = COST_ROWS.map(
     ([label, key]) => `<tr>
           <th scope="row">${label}</th>
-          ${costCell(cost.local, key)}
-          ${costCell(cost.utc, key)}
+          ${costCell(costs, key)}
         </tr>`,
   ).join("");
   return `<table class="cost">
         <thead><tr>
           <td></td>
-          <th scope="col">Local (${escapeHtml(fmtLocalZone(nowMs))})</th>
-          <th scope="col">UTC</th>
+          <th scope="col">${zoneName(zone, nowMs)}</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>`;
@@ -831,10 +874,11 @@ function markTip(w: CostWindow, lines: string[] = []): string {
 function machinesLine(
   machines: { name: string; updatedMs: number }[],
   nowMs: number,
+  zone: Zone,
 ): string {
   if (machines.length === 0) return "";
   const named = machines.map(({ name, updatedMs }) => {
-    const upTo = `up to ${fmtUpTo(updatedMs, nowMs)}`;
+    const upTo = `up to ${fmtUpTo(updatedMs, nowMs, zone)}`;
     return machines.length === 1 ? `${name}, ${upTo}` : `${name} (${upTo})`;
   });
   const names = new Intl.ListFormat("en").format(named);
@@ -987,9 +1031,10 @@ function newNonce(): string {
 // rows keep the shade they had. The list of another workspace is another
 // element, and so starts at its top, as its hours do at the latest.
 //
-// It tells the extension what the heat maps are picked to show, what the models
-// are to be ranked by, and over, which workspace is clicked, and when older
-// interactions are asked for, and shows each once the body that comes back has it.
+// It tells the extension which time zone is picked, what the heat maps are picked
+// to show, what the models are to be ranked by, and over, which workspace is
+// clicked, and when older interactions are asked for, and shows each once the body
+// that comes back has it.
 //
 // It draws the tooltips itself rather than leaving them to native titles,
 // whose timing on macOS the page cannot control: Chromium restarts the
@@ -1180,10 +1225,12 @@ const PAGE_SCRIPT = `(() => {
   // by the keyboard on the button that holds the name.
   document.addEventListener("click", (e) => {
     const row = e.target.closest("[data-workspace]");
+    const zone = e.target.closest("[data-zone]");
     const option = e.target.closest("[data-measure]");
     const rank = e.target.closest("[data-rank]");
     const period = e.target.closest("[data-period]");
     if (row) vscode.postMessage({ type: "workspace", path: row.dataset.workspace });
+    else if (zone) vscode.postMessage({ type: "zone", zone: zone.dataset.zone });
     else if (option) vscode.postMessage({ type: "measure", measure: option.dataset.measure });
     else if (rank) vscode.postMessage({ type: "rank", rank: rank.dataset.rank });
     else if (period) vscode.postMessage({ type: "period", period: period.dataset.period });
@@ -1304,17 +1351,23 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
      map, one below the other with a rule between them. The totals have the ranking
      beside them where the tab has the width for it, and the heat map in a wider
      one, which the ranking is then above, beside the latest interaction. */
-  .overview { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .overview { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
   .activity { max-width: ${YEAR_MAP_WIDTH}px; }
+  /* What all of it goes by is picked at the top right of the tab, whatever is
+     beside it there: the title and the time of the latest interaction, which wrap
+     before they reach it, or the heading of the models. */
+  .latest > .picker { float: right; margin: -3px 0 0 24px; }
   @container (min-width: ${TWO_COLUMNS_WIDTH}px) {
-    .overview { grid-template-columns: ${TOTALS_WIDTH}px minmax(0, 1fr); column-gap: ${OVERVIEW_GAP}px; }
+    .overview { grid-template-columns: ${TOTALS_WIDTH}px minmax(0, 1fr); column-gap: ${TOTALS_GAP}px; }
     .overview > * { grid-column: 1 / -1; }
-    .overview > .costs { grid-column: 1; width: min-content; }
+    .overview > .costs { grid-column: 1; }
     .overview > .models { grid-column: 2; }
     .overview > hr:nth-of-type(2) { display: none; }
   }
   @container (min-width: ${TWO_BY_TWO_WIDTH}px) {
-    .overview > .latest { grid-area: 1 / 1; width: ${LATEST_WIDTH}px; }
+    .overview { grid-template-columns: ${LATEST_WIDTH}px minmax(0, 1fr); column-gap: ${LATEST_GAP}px; }
+    .overview > .latest { grid-area: 1 / 1; }
+    .latest > .picker { position: absolute; top: 0; right: 0; margin: -3px 0 0; }
     /* Its heading level with the title beside it, whose type is larger. */
     .overview > .models { grid-area: 1 / 2; margin-top: 2px; }
     .overview > .costs { grid-area: 3 / 1; }
@@ -1326,7 +1379,7 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
     .ranking th.wide, .ranking td.wide { display: table-cell; }
   }
   /* Labels and totals keep to their own widths, however wide the window, with
-     the totals right-aligned in columns wide enough for a five-figure one with
+     the totals right-aligned in a column wide enough for a five-figure one with
      a mark, so that a total gaining a digit moves nothing. */
   table.cost { border-collapse: collapse; font-variant-numeric: tabular-nums; white-space: nowrap; }
   table.cost th { font-weight: normal; color: var(--vscode-descriptionForeground); text-align: left; }
@@ -1334,7 +1387,8 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   table.cost tr > :not(:first-child) { min-width: 7em; padding-left: 24px; text-align: right; }
   table.cost thead th { font-size: 12px; font-weight: 500; }
   table.cost tbody tr > * { padding-top: 5px; }
-  .machines { margin: 8px 0 0; }
+  /* Without a last line of one short word, such as the AM of a time. */
+  .machines { margin: 8px 0 0; text-wrap: pretty; }
 ${HEAT_MAP_CSS}
   /* A table that scrolls within its box, whose text lines up with that of the
      sections above, and whose width, which the table fills, decides what the
