@@ -26,6 +26,11 @@ const COMPACT_UNITS: [number, string][] = [
   [1e3, "K"],
 ];
 
+/** A number of things, in words: "1 request", "1,949 requests". */
+export function fmtCount(n: number, one: string): string {
+  return n === 1 ? `1 ${one}` : `${fmtInt(n)} ${one}s`;
+}
+
 /** A count rounded to three significant figures under a K, M or B suffix
  *  ("4.25M", "28.4M", "178K"), for a column whose values run to eight digits
  *  and more. A count below a thousand prints in full. Rounding comes before

@@ -6,6 +6,7 @@ import {
   WorkspaceActivity,
   WorkspaceCosts,
   activityOf,
+  modelsOf,
   weeksByHour,
   workspaceNames,
 } from "./activity";
@@ -13,18 +14,36 @@ import { BillingService } from "./billing";
 import { cleanupPeriodDays, settingsPath } from "./claudeSettings";
 import {
   COST_ONLY,
-  COST_ONLY_REASON,
   HEAT_MAP_CSS,
   Measure,
   WEEKS_IN_VIEW,
   YEAR_MAP_WIDTH,
+  costOnlyTitle,
   hourMap,
   isMeasure,
   measurePicker,
   yearMap,
 } from "./heatMap";
-import { escapeHtml, tip } from "./html";
+import {
+  ROW_INSET,
+  escapeHtml,
+  inputBreakdown,
+  marksOf,
+  speedCell,
+  tip,
+} from "./html";
 import { addWindows } from "./machines";
+import {
+  Period,
+  RANKING_CSS,
+  RANKING_FULL_WIDTH,
+  RANKING_MIN_WIDTH,
+  Rank,
+  isPeriod,
+  isRank,
+  periodPicker,
+  rankingTable,
+} from "./modelRanking";
 import { ListedTurn, MachineCosts, SpeedStore } from "./store";
 import {
   fmtCostWindow,
@@ -86,11 +105,6 @@ interface Column {
   full?: number;
 }
 
-// How far the shade of a row reaches past its text on either side, in px. The
-// tables are wider than the sections above them by as much, which leaves their
-// text lined up with theirs.
-const ROW_INSET = 8;
-
 // The columns of the table of workspaces, in the order its rows' cells follow. A
 // width is the column's worst-case content at the table's 12px type, as measured
 // in the macOS system font, plus the 12px gutter that every cell but the last
@@ -147,9 +161,11 @@ const ALL_COLUMNS: Column[] = [
   ...LIST_COLUMNS.slice(1),
 ];
 
-// What the heat maps were last picked to show is remembered under this, for the
-// next time the tab opens.
+// What was last picked is remembered under these for the next time the tab opens:
+// what the heat maps show, what the models are ranked by, and over which window.
 const MEASURE_KEY = "claudeSpeedometer.heatMapMeasure";
+const RANK_KEY = "claudeSpeedometer.modelRank";
+const PERIOD_KEY = "claudeSpeedometer.modelPeriod";
 
 // The least width that Workspace keeps in the table of workspaces, which holds a
 // name of some two dozen characters, and that a column of free text does in the
@@ -171,10 +187,25 @@ function widthOf(columns: Column[], free: number): number {
   return columns.reduce((sum, c) => sum + (c.width ?? free), 0);
 }
 
-// The width from which the cost totals and the heat map sit side by side: what
-// the totals take, at most some 310px, and the heat map, with a gap between them.
+// What the cost totals take across, which is at most some 310px, and the gap to
+// what is beside them. That is the ranking of the models in a tab as wide as
+// TWO_COLUMNS_WIDTH, and the heat map in one as wide as TWO_BY_TWO_WIDTH, where
+// the ranking is above the heat map and beside the latest interaction.
+const TOTALS_WIDTH = 310;
 const OVERVIEW_GAP = 56;
-const OVERVIEW_WIDTH = 310 + OVERVIEW_GAP + YEAR_MAP_WIDTH;
+const TWO_COLUMNS_WIDTH =
+  TOTALS_WIDTH + OVERVIEW_GAP + RANKING_MIN_WIDTH - 2 * ROW_INSET;
+const TWO_BY_TWO_WIDTH = TOTALS_WIDTH + OVERVIEW_GAP + YEAR_MAP_WIDTH;
+
+// The width of the tab from which the ranking has all of its columns. It goes by
+// the tab rather than by the table, which has the room for them in a tab just too
+// narrow for two columns as well, so that widening the tab takes none away again.
+const FULL_RANKING_WIDTH =
+  TOTALS_WIDTH + OVERVIEW_GAP + RANKING_FULL_WIDTH - 2 * ROW_INSET;
+
+// The room that the latest interaction has there, which reaches into the gap, for
+// its title and "12:35:48 PM (59m ago)" (348px) to stay on one line.
+const LATEST_WIDTH = 350;
 
 /** A table's column widths and header row, the same on every redraw. A wide
  *  column's col and header carry the class that hides them until the table is
@@ -229,11 +260,14 @@ interface ShownWorkspace extends WorkspaceActivity {
 }
 
 /** What the page sends: that it has loaded, what the heat maps were picked to
- *  show, the workspace clicked in the table, by its path, or that older
- *  interactions were asked for. */
+ *  show, what the models were picked to be ranked by, or over, the workspace
+ *  clicked in the table, by its path, or that older interactions were asked
+ *  for. */
 interface PageMessage {
-  type?: "ready" | "measure" | "workspace" | "older";
+  type?: "ready" | "measure" | "rank" | "period" | "workspace" | "older";
   measure?: unknown;
+  rank?: unknown;
+  period?: unknown;
   path?: unknown;
 }
 
@@ -245,6 +279,9 @@ export class StatsPanel {
   private shown: string | undefined;
   // What the shades of the heat maps go by.
   private measure: Measure = "interactions";
+  // What the models are ranked by, and over which window.
+  private rank: Rank = "cost";
+  private period: Period = "month";
   // The workspace whose interactions are listed, by its path, or null for those
   // of all, whether that was picked on the page, and how many interactions the
   // list goes back.
@@ -283,6 +320,8 @@ export class StatsPanel {
     this.panel.webview.onDidReceiveMessage((msg: PageMessage) => {
       if (msg?.type === "ready") this.redraw(true);
       else if (msg?.type === "measure") this.shadeBy(msg.measure);
+      else if (msg?.type === "rank") this.rankBy(msg.rank);
+      else if (msg?.type === "period") this.rankOver(msg.period);
       else if (msg?.type === "workspace") this.pick(msg.path);
       else if (msg?.type === "older") {
         this.listed.rows += LIST_ROWS;
@@ -294,8 +333,12 @@ export class StatsPanel {
     const config = vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("editor.hover.delay")) this.redraw(true);
     });
-    const last = this.memory.get(MEASURE_KEY);
-    if (isMeasure(last)) this.measure = last;
+    const measure = this.memory.get(MEASURE_KEY);
+    if (isMeasure(measure)) this.measure = measure;
+    const rank = this.memory.get(RANK_KEY);
+    if (isRank(rank)) this.rank = rank;
+    const period = this.memory.get(PERIOD_KEY);
+    if (isPeriod(period)) this.period = period;
     this.shown = this.renderBody();
     this.panel.webview.html = wrapHtml(this.shown, newNonce(), hoverDelay());
     this.onVisibilityChange(true);
@@ -328,6 +371,23 @@ export class StatsPanel {
     if (!isMeasure(measure)) return;
     this.measure = measure;
     void this.memory.update(MEASURE_KEY, measure);
+    this.redraw();
+  }
+
+  /** Rank the models by the column clicked on the page, now and the next time the
+   *  tab opens. */
+  private rankBy(rank: unknown): void {
+    if (!isRank(rank)) return;
+    this.rank = rank;
+    void this.memory.update(RANK_KEY, rank);
+    this.redraw();
+  }
+
+  /** Rank the models over the window picked on the page, likewise. */
+  private rankOver(period: unknown): void {
+    if (!isPeriod(period)) return;
+    this.period = period;
+    void this.memory.update(PERIOD_KEY, period);
     this.redraw();
   }
 
@@ -370,11 +430,11 @@ export class StatsPanel {
     const now = Date.now();
     const latest = this.store.getLatest();
     if (latest) {
-      return this.renderLatest(viewOf(latest, now), now) + this.renderAll(now);
+      return this.renderAll(this.renderLatest(viewOf(latest, now), now), now);
     }
     // Before this machine has an interaction, others can have theirs to show.
     return this.store.getMachines().length > 0
-      ? this.renderEmpty(" on this machine") + this.renderAll(now)
+      ? this.renderAll(this.renderEmpty(" on this machine"), now)
       : this.renderEmpty();
   }
 
@@ -405,8 +465,9 @@ export class StatsPanel {
       <div class="hero-sub">Output Tokens (Thinking + Text) / Total Request Time</div>`;
   }
 
-  /** The totals and the interactions of every machine counted. */
-  private renderAll(now: number): string {
+  /** The totals and the interactions of every machine counted, with what is said
+   *  of the `latest` on this one ahead of them. */
+  private renderAll(latest: string, now: number): string {
     const cost = {
       local: this.store.getCosts(now, "local"),
       utc: this.store.getCosts(now, "utc"),
@@ -419,13 +480,22 @@ export class StatsPanel {
     const { retention } = this.store.getSnapshot() ?? {};
     const kept = keptHistory(retention, cleanupPeriodDays(), now);
     const year = yearMap(activity.days, kept, this.measure);
+    const models = modelsOf(activity.turns, this.period, now);
     return `
-
-      <hr />
       <div class="overview">
+        <div class="latest">${latest}
+        </div>
+        <hr />
         <div class="costs">
           <h3>Cost</h3>
           ${costTable(cost, now)}${machinesLine(this.store.getMachines(), now)}
+        </div>
+        <hr />
+        <div class="models">
+          <div class="heading">
+            <div><h3>Models</h3>${periodPicker(this.period)}</div>
+          </div>
+          ${rankingTable(models, this.rank, this.period, activity.unplaced)}
         </div>
         <hr />
         <div class="activity">
@@ -604,7 +674,7 @@ function parentOf(workspace: string): string {
 /** The row of what the workspaces leave of the Cost section's totals. */
 function unplacedRow(costs: WorkspaceCosts): string {
   return `<tr data-key="unplaced" class="muted">
-          <td${tip(UNPLACED)}>${COST_ONLY}</td>
+          <td${tip(costOnlyTitle("workspaces"))}>${COST_ONLY}</td>
           <td></td>
           <td></td>
           ${costCells(costs)}
@@ -679,14 +749,14 @@ function interactionRow(
           <td${tip(fmtTimestamp(v.lastMs))}>${fmtTimestampShort(v.lastMs)}</td>${workspace}
           <td class="session"${sessionTip ? tip(sessionTip) : ""}>${session}</td>
           <td${tip(modelDetail(v))}>${escapeHtml(model)}</td>
-          <td class="num"${tip(inputBreakdown(v))}>${input}</td>
+          <td class="num"${tip(inputHover(v))}>${input}</td>
           ${inputPartCell(v.cacheReadTokens)}
           ${inputPartCell(v.cacheCreationTokens)}
           ${inputPartCell(v.inputTokens)}
           <td class="num">${fmtInt(v.outputTokens)}</td>
           <td class="num">${fmtInt(v.requests)}</td>
           <td class="num">${fmtTime(v.totalMs)}</td>
-          <td class="num">${speedCell(v)}</td>
+          <td class="num">${speedCell(v.totalMs > 0 ? v.totalTokPerSec : undefined)}</td>
           <td class="num"${costTip ? tip(costTip) : ""}>${fmtPricedCost(v.cost)}</td>
         </tr>`;
 }
@@ -715,23 +785,9 @@ const UNRESOLVED_ENDPOINT_FIX =
   "Add a claudeSpeedometer.providers entry with no endpoint to price such " +
   "interactions.";
 
-const LOWER_BOUND_TITLE =
-  "Lower bound: this window contains interactions that have never had a " +
-  "configured rate, which contribute nothing to the total.";
-
 const UNKNOWN_WORKSPACE =
   "Interactions of sessions whose transcript was not found, which is where " +
   "the folder a session runs in is read from.";
-
-const UNPLACED =
-  "Cost of interactions that are not in the history, so that their workspaces " +
-  `are not known. ${COST_ONLY_REASON} Now it keeps them for as long as Claude ` +
-  "Code keeps its transcripts.";
-
-const APPROXIMATE_TITLE =
-  "Approximate: this window starts or ends partway through a UTC day whose " +
-  "cost was recorded only as a daily total, so all of that day counts on " +
-  "whichever side holds most of it.";
 
 /** The Cost section: each window's total by local days, under a header that
  *  names the time zone, beside its total by UTC days, of all machines. */
@@ -766,11 +822,7 @@ function costCell(costs: MachineCosts[], key: keyof CostWindows): string {
 /** The hover of a total, if it has any: the lines given, then what each mark on
  *  it means. */
 function markTip(w: CostWindow, lines: string[] = []): string {
-  const all = [
-    ...lines,
-    w.approximate ? APPROXIMATE_TITLE : "",
-    w.lowerBound ? LOWER_BOUND_TITLE : "",
-  ].filter(Boolean);
+  const all = [...lines, ...marksOf(w)];
   return all.length > 0 ? tip(all.join("\n")) : "";
 }
 
@@ -890,25 +942,13 @@ function checksProvenance(v: TurnView): string {
   return `${source}, which the tool recorded in ${record} without a cost${which}.`;
 }
 
-/** A row's Speed cell, or "-" where no request time was reported, as
- *  for a row of auto mode checks, whose record gives none: there the speed is
- *  unknown rather than nothing. */
-function speedCell(v: TurnView): string {
-  if (v.totalMs <= 0) return "-";
-  return `${fmtTokPerSec(v.totalTokPerSec)} <span class="unit">tok/s</span>`;
-}
-
-/** Hover text for a row's Input cell: the exact count behind the
- *  rounded figure, then how it splits between the cache and the uncached
- *  remainder, one part per line. */
-function inputBreakdown(v: TurnView): string {
-  const requests = v.requests === 1 ? "1 request" : `${v.requests} requests`;
-  return [
-    `${fmtInt(v.totalInputTokens)} input tokens across ${requests}:`,
-    `${fmtInt(v.cacheReadTokens)} cache read`,
-    `${fmtInt(v.cacheCreationTokens)} cache write`,
-    `${fmtInt(v.inputTokens)} uncached`,
-  ].join("\n");
+/** Hover text for a row's Input cell. */
+function inputHover(v: TurnView): string {
+  return inputBreakdown(v.requests, {
+    cacheRead: v.cacheReadTokens,
+    cacheWrite: v.cacheCreationTokens,
+    uncached: v.inputTokens,
+  });
 }
 
 /** A row's cell for one part of its Input, in a column that shows only
@@ -947,9 +987,9 @@ function newNonce(): string {
 // rows keep the shade they had. The list of another workspace is another
 // element, and so starts at its top, as its hours do at the latest.
 //
-// It tells the extension what the heat maps are picked to show, which workspace is
-// clicked, and when older interactions are asked for, and shows each once the body
-// that comes back has it.
+// It tells the extension what the heat maps are picked to show, what the models
+// are to be ranked by, and over, which workspace is clicked, and when older
+// interactions are asked for, and shows each once the body that comes back has it.
 //
 // It draws the tooltips itself rather than leaving them to native titles,
 // whose timing on macOS the page cannot control: Chromium restarts the
@@ -1136,14 +1176,21 @@ const PAGE_SCRIPT = `(() => {
     if (!e.relatedTarget) hide();
   });
   document.addEventListener("mousedown", hide);
-  // A workspace's row takes a click anywhere on it, and one by the keyboard on
-  // its name's button.
+  // A workspace's row and a figure's header take a click anywhere on them, and one
+  // by the keyboard on the button that holds the name.
   document.addEventListener("click", (e) => {
     const row = e.target.closest("[data-workspace]");
     const option = e.target.closest("[data-measure]");
+    const rank = e.target.closest("[data-rank]");
+    const period = e.target.closest("[data-period]");
     if (row) vscode.postMessage({ type: "workspace", path: row.dataset.workspace });
     else if (option) vscode.postMessage({ type: "measure", measure: option.dataset.measure });
+    else if (rank) vscode.postMessage({ type: "rank", rank: rank.dataset.rank });
+    else if (period) vscode.postMessage({ type: "period", period: period.dataset.period });
     else if (e.target.closest("[data-older]")) vscode.postMessage({ type: "older" });
+    // Another ranking starts at its first model.
+    const models = (rank || period) && content.querySelector(".models-scroll");
+    if (models) models.scrollTop = 0;
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") hide();
@@ -1198,13 +1245,13 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   }
   /* The tab fills the window: the sections above the list keep their height,
      the list takes the rest and scrolls, and the note sits at the bottom. The
-     height is the window's, less the body's padding. Its width decides whether
-     the cost totals and the heat map sit side by side. */
+     height is the window's, less the body's padding. Its width decides which
+     sections sit side by side. */
   #content {
     display: flex;
     flex-direction: column;
     min-height: calc(100vh - 24px);
-    container-type: inline-size;
+    container: tab / inline-size;
   }
   hr {
     border: none;
@@ -1225,17 +1272,17 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
   .heading > span { line-height: 13px; }
   .heading.of { justify-content: flex-start; margin-top: 16px; }
   .heading.of .heat-key { margin-left: 10px; }
-  /* That of the year has the picker beside it, drawn like VS Code's own segmented
-     controls. The picker is taller than the line, which it reaches past on both
-     sides, so that the heading stays level with that of the totals beside it. */
+  /* One can have a picker beside it, drawn like VS Code's own segmented controls.
+     The picker is taller than the line, which it reaches past on both sides, so
+     that the heading stays level with that of the totals beside it. */
   .activity .heading { row-gap: 10px; }
-  .activity .heading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 14px; }
-  .measures { display: inline-flex; gap: 1px; margin: -5px 0; padding: 1px; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 18%, transparent); border-radius: 6px; font-size: 12px; }
-  .measures button { height: 18px; padding: 0 8px; border-radius: 4px; color: var(--vscode-descriptionForeground); line-height: 18px; text-transform: capitalize; white-space: nowrap; }
-  .measures button:hover { color: var(--vscode-foreground); }
-  .measures button[aria-pressed="true"] { color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-foreground) 14%, transparent); }
-  .vscode-high-contrast .measures { border-color: var(--vscode-contrastBorder); }
-  .vscode-high-contrast .measures button[aria-pressed="true"] { outline: 1px solid var(--vscode-contrastActiveBorder); outline-offset: -1px; }
+  .heading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 14px; }
+  .picker { display: inline-flex; flex-wrap: wrap; gap: 1px; margin: -5px 0; padding: 1px; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 18%, transparent); border-radius: 6px; font-size: 12px; }
+  .picker button { height: 18px; padding: 0 8px; border-radius: 4px; color: var(--vscode-descriptionForeground); line-height: 18px; text-transform: capitalize; white-space: nowrap; }
+  .picker button:hover { color: var(--vscode-foreground); }
+  .picker button[aria-pressed="true"] { color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-foreground) 14%, transparent); }
+  .vscode-high-contrast .picker { border-color: var(--vscode-contrastBorder); }
+  .vscode-high-contrast .picker button[aria-pressed="true"] { outline: 1px solid var(--vscode-contrastActiveBorder); outline-offset: -1px; }
   button {
     padding: 0;
     border: 0;
@@ -1246,21 +1293,37 @@ function wrapHtml(body: string, nonce: string, delayMs: number): string {
     cursor: pointer;
   }
   button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-  .head { display: flex; align-items: center; gap: 8px; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
   .title { font-weight: 600; }
   .muted { color: var(--vscode-descriptionForeground); font-size: 12px; }
   .hero { margin: 12px 0 2px; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
   .hero-num { font-size: 34px; font-weight: 700; line-height: 1; }
   .hero-unit { font-size: 14px; color: var(--vscode-descriptionForeground); }
   .hero-sub { font-size: 12px; color: var(--vscode-descriptionForeground); margin: 0; }
-  /* The totals beside the heat map, or above it with a rule between them where
-     the tab is too narrow for both. */
-  .overview { display: flex; flex-direction: column; }
+  /* The latest interaction, the totals, the ranking of the models and the heat
+     map, one below the other with a rule between them. The totals have the ranking
+     beside them where the tab has the width for it, and the heat map in a wider
+     one, which the ranking is then above, beside the latest interaction. */
+  .overview { display: grid; grid-template-columns: minmax(0, 1fr); }
   .activity { max-width: ${YEAR_MAP_WIDTH}px; }
-  @container (min-width: ${OVERVIEW_WIDTH}px) {
-    .overview { flex-direction: row; gap: ${OVERVIEW_GAP}px; }
-    .overview > hr { display: none; }
-    .costs { flex: none; width: min-content; }
+  @container (min-width: ${TWO_COLUMNS_WIDTH}px) {
+    .overview { grid-template-columns: ${TOTALS_WIDTH}px minmax(0, 1fr); column-gap: ${OVERVIEW_GAP}px; }
+    .overview > * { grid-column: 1 / -1; }
+    .overview > .costs { grid-column: 1; width: min-content; }
+    .overview > .models { grid-column: 2; }
+    .overview > hr:nth-of-type(2) { display: none; }
+  }
+  @container (min-width: ${TWO_BY_TWO_WIDTH}px) {
+    .overview > .latest { grid-area: 1 / 1; width: ${LATEST_WIDTH}px; }
+    /* Its heading level with the title beside it, whose type is larger. */
+    .overview > .models { grid-area: 1 / 2; margin-top: 2px; }
+    .overview > .costs { grid-area: 3 / 1; }
+    .overview > .activity { grid-area: 3 / 2; }
+    .overview > hr:nth-of-type(3) { display: none; }
+  }
+  @container tab (min-width: ${FULL_RANKING_WIDTH}px) {
+    .ranking col.wide { display: table-column; }
+    .ranking th.wide, .ranking td.wide { display: table-cell; }
   }
   /* Labels and totals keep to their own widths, however wide the window, with
      the totals right-aligned in columns wide enough for a five-figure one with
@@ -1324,7 +1387,8 @@ ${listCss("of-one", LIST_COLUMNS)}${listCss("of-all", ALL_COLUMNS)}
      script switches which rows those are as rows arrive (see holdShades). */
   #content:not(.shade-odd) .list tbody tr:nth-child(even),
   #content.shade-odd .list tbody tr:nth-child(odd) { background: var(--vscode-tree-tableOddRowsBackground); }
-  .list .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
+  table.rows .unit { color: var(--vscode-descriptionForeground); font-size: 11px; }
+${RANKING_CSS}
   /* A workspace's row is picked like an item of VS Code's own lists. Its height
      is set, 21px below a header of 19px, for the box to cut one in half. */
   .workspaces { line-height: 15px; }

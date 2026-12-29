@@ -1,7 +1,8 @@
-// The stats tab's views of the history: what the heat maps can show, their shades
-// and what they say of a day and of an hour, how far back history goes and by
-// whose word, whose interactions the list has, what the page can ask for, and what
-// an interaction read from its month's file shows.
+// The stats tab's views of the history: what the models can be ranked by, and over,
+// what the heat maps can show, their shades and what they say of a day and of an
+// hour, how far back history goes and by whose word, whose interactions the list
+// has, what the page can ask for, and what an interaction read from its month's
+// file shows.
 
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as assert from "node:assert/strict";
@@ -141,6 +142,28 @@ const workspaces = (tab: DrawnTab): string[] =>
   [...body(tab).matchAll(/<tr [^>]*data-workspace="([^"]*)"([^>]*)>/g)].map(
     ([, name, rest]) => (rest.includes("listed") ? `* ${name}` : name),
   );
+/** The ranking of the models: the column it goes by, how each model does in that
+ *  one, and the length of its bar, or what is there in its place. */
+function ranking(tab: DrawnTab): {
+  by?: string;
+  models: string[];
+  bars: string[];
+} {
+  const html =
+    /<div class="models">[^]*?<\/table>|<div class="models">[^]*?<\/p>/;
+  const [section] = html.exec(body(tab)) ?? [""];
+  const rows = section.split("<tr data-key=").slice(1);
+  const cell = (row: string, pattern: RegExp): string =>
+    (pattern.exec(row)?.[1] ?? "").replace(/<[^>]*>/g, "");
+  return {
+    by: /data-rank="(\w+)" aria-sort="descending"/.exec(section)?.[1],
+    models: rows.map(
+      (row) =>
+        `${cell(row, /<td[^>]*>([^<]*)</)} ${cell(row, /<td class="num ranked"[^>]*>(.*?)<\/td>/)}`,
+    ),
+    bars: rows.map((row) => cell(row, /--part:([\d.]+%)/)),
+  };
+}
 /** The interactions in the list, by prompt. */
 const listed = (tab: DrawnTab): string[] =>
   [...body(tab).matchAll(/<tr data-key="([^"%]*)%00/g)].map(([, id]) => id);
@@ -362,6 +385,244 @@ test("an interaction from its month's file keeps the cost it was filed at", () =
   // Which is what the totals have it at.
   assert.match(body(tab), /\u2265 \$10\.00<\/td>\s*<\/tr>/);
   assert.doesNotMatch(body(tab), /Cost only/);
+});
+
+test("the models are ranked by any column, over any window, from this month's costs", () => {
+  const more = (model: string, usd: number, rest: Partial<Turn> = {}) => ({
+    model,
+    costUsd: usd,
+    ...rest,
+  });
+  const DAY = 24 * 60;
+  const { tab } = openTab([
+    // Two of the one, the input of the second all but read from the cache.
+    turn("a", "/src/a", 1, more("opus", 3)),
+    turn("b", "/src/a", 2, more("opus", 3, { cacheReadTokens: 3_000_000 })),
+    // In more tokens written, and in less time.
+    turn("c", "/src/b", 3, more("sonnet", 8, { outputTokens: 5_000 })),
+    turn("d", "/src/b", DAY, more("tiny", 0.5, { totalDurationMs: 2_000 })),
+    turn("e", "/src/b", 2 * DAY + 1, more("tiny", 0.5, { inputTokens: 9 })),
+    turn("f", "/src/a", 30 * DAY, more("older", 40, { cacheReadTokens: 7 })),
+  ]);
+  assert.deepEqual(ranking(tab), {
+    by: "cost",
+    models: ["sonnet $8.00", "opus $6.00", "tiny $1.00"],
+    bars: ["100.00%", "75.00%", "12.50%"],
+  });
+
+  const by = (rank: string): string[] => {
+    tab.send({ type: "rank", rank });
+    const { by, models } = ranking(tab);
+    assert.equal(by, rank);
+    return models;
+  };
+  // Between two alike, the one with more interactions, then by name.
+  assert.deepEqual(by("interactions"), ["opus 2", "tiny 2", "sonnet 1"]);
+  assert.deepEqual(by("input"), ["opus 5.00M", "tiny 1.00M", "sonnet 1.00M"]);
+  assert.deepEqual(by("cacheRead"), ["opus 3.00M", "tiny 0", "sonnet 0"]);
+  assert.deepEqual(by("cacheWrite"), ["opus 0", "tiny 0", "sonnet 0"]);
+  assert.deepEqual(ranking(tab).bars, ["0.00%", "0.00%", "0.00%"]);
+  assert.deepEqual(by("uncached"), [
+    "opus 2.00M",
+    "tiny 1.00M",
+    "sonnet 1.00M",
+  ]);
+  // The bar of a share is as long as the share itself.
+  assert.deepEqual(by("cacheHit"), ["opus 60.0%", "tiny 0.0%", "sonnet 0.0%"]);
+  assert.deepEqual(ranking(tab).bars, ["60.00%", "0.00%", "0.00%"]);
+  assert.deepEqual(by("output"), ["sonnet 5.00K", "opus 2.00K", "tiny 2.00K"]);
+  // Over all of a model's requests, rather than the mean of its interactions'.
+  assert.deepEqual(by("speed"), [
+    "sonnet 500.00 tok/s",
+    "tiny 166.67 tok/s",
+    "opus 100.00 tok/s",
+  ]);
+
+  const over = (period: string): string[] => {
+    tab.send({ type: "period", period });
+    const picked = body(tab).matchAll(
+      /aria-pressed="true" data-period="(\w+)"/g,
+    );
+    assert.deepEqual(
+      [...picked].map(([, p]) => p),
+      [period],
+    );
+    return ranking(tab).models;
+  };
+  by("cost");
+  assert.deepEqual(over("today"), ["sonnet $8.00", "opus $6.00"]);
+  // From Sunday, which is two days ago, though not at this time of that day.
+  assert.deepEqual(over("week"), ["sonnet $8.00", "opus $6.00", "tiny $1.00"]);
+  assert.deepEqual(over("lastMonth"), ["older $40.00"]);
+  assert.deepEqual(over("year"), [
+    "older $40.00",
+    "sonnet $8.00",
+    "opus $6.00",
+    "tiny $1.00",
+  ]);
+});
+
+test("the ranking picked is there the next time, and nothing else can be picked", () => {
+  const memory = memento();
+  const turns = [turn("a", "/src/a", 1), turn("b", "/src/b", 2)];
+  const picked = (tab: DrawnTab) => [
+    ranking(tab).by,
+    /aria-pressed="true" data-period="(\w+)"/.exec(body(tab))?.[1],
+  ];
+  const { tab } = openTab(turns, {}, 1, memory);
+  assert.deepEqual(picked(tab), ["cost", "month"]);
+  tab.send({ type: "rank", rank: "speed" });
+  tab.send({ type: "period", period: "week" });
+  assert.deepEqual(picked(tab), ["speed", "week"]);
+  // Neither is a pick of a workspace, nor of what the heat maps show.
+  assert.deepEqual(workspaces(tab), ["* /src/a", "/src/b"]);
+  assert.equal(shades(tab)[0], "interactions");
+  for (const other of ["model", "toString", "", 1, null, undefined]) {
+    tab.send({ type: "rank", rank: other });
+    tab.send({ type: "period", period: other });
+    assert.deepEqual(picked(tab), ["speed", "week"]);
+  }
+
+  assert.deepEqual(picked(openTab(turns, {}, 1, memory).tab), [
+    "speed",
+    "week",
+  ]);
+  assert.deepEqual(picked(openTab(turns).tab), ["cost", "month"]);
+  // One that another version remembered and this one does not have.
+  void memory.update("claudeSpeedometer.modelRank", "effort");
+  void memory.update("claudeSpeedometer.modelPeriod", "decade");
+  assert.deepEqual(picked(openTab(turns, {}, 1, memory).tab), [
+    "cost",
+    "month",
+  ]);
+});
+
+test("the columns that only a wide tab has show in any once they rank the models", () => {
+  const { tab } = openTab([turn("a", "/src/a", 1)]);
+  /** Which columns are for a wide tab only, by head, by cell and by width. */
+  const wide = (): string[] => {
+    const table = /<table class="rows ranking"[^]*?<\/table>/.exec(body(tab));
+    const kinds = (pattern: RegExp) =>
+      [...(table?.[0] ?? "").matchAll(pattern)].map(([, kind]) => kind);
+    const heads = kinds(/<th class="([^"]*)"/g);
+    assert.deepEqual(kinds(/<td class="(num[^"]*)"/g), heads);
+    assert.deepEqual(kinds(/<col class="([^"]*)"/g), heads);
+    const names = kinds(/data-rank="(\w+)"/g);
+    return names.filter((_, i) => heads[i] === "num wide");
+  };
+  assert.deepEqual(wide(), ["cacheRead", "cacheWrite", "uncached"]);
+  tab.send({ type: "rank", rank: "cacheWrite" });
+  assert.deepEqual(wide(), ["cacheRead", "uncached"]);
+  tab.send({ type: "rank", rank: "input" });
+  assert.deepEqual(wide(), ["cacheRead", "cacheWrite", "uncached"]);
+});
+
+test("a model with no rate comes last by cost, and one with some says it is not all", () => {
+  const local: Partial<Turn> = { costBasis: "local", costUsd: 0 };
+  const rate = { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 };
+  const { tab } = openTab([
+    turn("a", "/src/a", 1, { ...local, model: "unrated" }),
+    turn("b", "/src/a", 2, { ...local, model: "partly" }),
+    turn("c", "/src/a", 3, {
+      ...local,
+      model: "partly",
+      lastRate: rate,
+      lastPricedUsd: 0.5,
+    }),
+    // Free, which is not to be unknown.
+    turn("d", "/src/a", 4, { model: "free", costUsd: 0 }),
+    turn("e", "/src/a", 5, { model: "opus" }),
+  ]);
+  assert.deepEqual(ranking(tab), {
+    by: "cost",
+    models: [
+      "opus $1.00",
+      "partly \u2265 $0.50",
+      "free $0.00",
+      "unrated unpriced",
+    ],
+    bars: ["100.00%", "50.00%", "0.00%", "0.00%"],
+  });
+  const hovers = [
+    ...body(tab).matchAll(/<td class="num ranked"(?: data-tip="([^"]*)")?/g),
+  ].map(([, hover]) => hover);
+  // What part of the whole one is cannot be told while the whole is not known.
+  assert.equal(hovers[0], undefined);
+  assert.match(hovers[1], /^Lower bound: this window contains interactions/);
+  assert.equal(hovers[2], undefined);
+  assert.match(hovers[3], /^None of these interactions has ever had a/);
+});
+
+test("the ranking ends with what the window cost beyond its models", () => {
+  const dailyCost = { "2026-12-22": 1, "2026-12-01": 4, "2026-11-30": 16 };
+  const { tab } = openTab([turn("a", "/src/a", 1)], { dailyCost });
+  const rest = "Cost only (before 1.9.5)";
+  assert.deepEqual(ranking(tab).models, [
+    "claude-opus-5-6 $1.00",
+    `${rest} $4.00`,
+  ]);
+  assert.match(
+    body(tab),
+    /so that their models are not known\. Versions of the speedometer before 1\.9\.5/,
+  );
+  // It has no other figure to be ranked by.
+  tab.send({ type: "rank", rank: "speed" });
+  assert.deepEqual(ranking(tab).models, [
+    "claude-opus-5-6 100.00 tok/s",
+    `${rest} `,
+  ]);
+  tab.send({ type: "period", period: "today" });
+  assert.deepEqual(ranking(tab).models, ["claude-opus-5-6 100.00 tok/s"]);
+  tab.send({ type: "period", period: "lastMonth" });
+  assert.deepEqual(ranking(tab).models, [`${rest} `]);
+});
+
+test("a window without an interaction says so in place of a ranking", () => {
+  const { tab } = openTab([turn("a", "/src/a", 40 * 24 * 60)]);
+  const said = (period: string): string | undefined => {
+    tab.send({ type: "period", period });
+    assert.deepEqual(ranking(tab).models, []);
+    return /<div class="models">[^]*?<p class="muted">([^<]*)</.exec(
+      body(tab),
+    )?.[1];
+  };
+  assert.equal(said("today"), "No interactions today.");
+  assert.equal(said("week"), "No interactions this week.");
+  assert.equal(said("month"), "No interactions this month.");
+  tab.send({ type: "period", period: "lastMonth" });
+  assert.deepEqual(ranking(tab).models, ["claude-opus-5-6 $1.00"]);
+  nowMs += 60 * 24 * 60 * 60_000;
+  assert.equal(said("lastMonth"), "No interactions last month.");
+  nowMs += 400 * 24 * 60 * 60_000;
+  assert.equal(said("year"), "No interactions in the past year.");
+});
+
+test("a model goes by the id of most of its interactions, with all of them on hover", () => {
+  const named = (id: string, model: string, effort?: string) =>
+    turn(id, "/src/a", 1, { model, effort });
+  const { tab } = openTab([
+    named("a", "Claude Fable 5.2", "max"),
+    named("b", "claude-fable-5-2", "max"),
+    named("c", "claude-fable-5-2", "high"),
+    named("d", "accounts/vendor/models/glm-5p3"),
+    named("e", `<img src=x onerror="alert(1)">`),
+  ]);
+  tab.send({ type: "rank", rank: "interactions" });
+  assert.deepEqual(ranking(tab).models, [
+    "claude-fable-5-2 3",
+    "&lt;img src=x onerror=&quot;alert(1)&quot;&gt; 1",
+    "glm-5p3 1",
+  ]);
+  assert.doesNotMatch(body(tab), /<img/);
+  const hovers = [
+    ...body(tab).matchAll(/<td class="model"[^>]*? data-tip="([^"]*)"/g),
+  ].map(([, hover]) => hover);
+  assert.equal(
+    hovers[0],
+    "claude-fable-5-2\nClaude Fable 5.2\n2 interactions at max effort, 1 at high",
+  );
+  assert.equal(hovers[2], "accounts/vendor/models/glm-5p3");
+  assert.match(body(tab), /data-tip="3 of 5 interactions, in 3 requests"/);
 });
 
 test("a session shows the start of its id, with the rest there for a wide table", () => {

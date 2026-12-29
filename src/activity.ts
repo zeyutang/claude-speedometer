@@ -1,8 +1,9 @@
 // What the stats tab's views of the history are drawn from: the past year's
-// interactions by the local day they ended on, by the workspace they ran in, and
-// week by week by the hour. Every interaction counts, whichever model or provider
-// served it and whichever machine it ran on.
+// interactions by the local day they ended on, by the workspace they ran in, by
+// the model that served them, and week by week by the hour. Every interaction
+// counts, whichever model or provider served it and whichever machine it ran on.
 
+import { fmtModel } from "./format";
 import { ListedTurn, SpeedStore } from "./store";
 import {
   CostWindow,
@@ -69,6 +70,25 @@ export interface WorkspaceActivity {
   costs: WorkspaceCosts;
 }
 
+/** What one model did over a window. */
+export interface ModelActivity extends ActivityCell {
+  /** What tells it from the others (see {@link modelKey}). */
+  key: string;
+  /** Its interactions by each id that it was reported under. */
+  ids: Map<string, number>;
+  /** Its interactions by effort level, of those that had one. */
+  efforts: Map<string, number>;
+  requests: number;
+  /** The parts of `input`. */
+  cacheRead: number;
+  cacheWrite: number;
+  uncached: number;
+  /** How long its requests took, in ms, and the output of those with a time on
+   *  record, which a row of auto mode checks has none of. */
+  requestMs: number;
+  timedOutput: number;
+}
+
 export interface Activity {
   /** All that ran in the year, in no order. */
   turns: ListedTurn[];
@@ -76,9 +96,9 @@ export interface Activity {
   days: ActivityDay[];
   /** In no order. */
   workspaces: WorkspaceActivity[];
-  /** What the Cost section's totals have beyond the workspaces': the cost of
-   *  interactions no longer kept, so that their workspaces are not known.
-   *  Undefined where it comes to nothing. */
+  /** What the Cost section's totals have beyond the workspaces', and beyond the
+   *  models' as well: the cost of interactions no longer kept, so that neither is
+   *  known of them. Undefined where it comes to nothing. */
   unplaced?: WorkspaceCosts;
 }
 
@@ -175,6 +195,66 @@ function addTurn(
   cell.input += promptTokens(t);
   cell.output += t.outputTokens;
   addCost(cell.cost);
+}
+
+/** What each model did over one of the windows that a workspace's costs go by, in
+ *  no order. Like the workspaces, they add up to the Cost section's totals, but
+ *  for what {@link Activity.unplaced} has of the window. */
+export function modelsOf(
+  turns: readonly ListedTurn[],
+  window: keyof WorkspaceCosts,
+  nowMs: number,
+): ModelActivity[] {
+  const [fromMs, toMs] =
+    window === "year"
+      ? [-Infinity, Infinity]
+      : windowBounds(nowMs, "local")[window];
+  const models = new Map<string, ModelActivity>();
+  for (const t of turns) {
+    if (t.lastMs < fromMs || t.lastMs >= toMs) continue;
+    const id = t.model ?? "";
+    const key = modelKey(id);
+    let model = models.get(key);
+    if (!model) {
+      model = {
+        ...emptyCell(),
+        key,
+        ids: new Map(),
+        efforts: new Map(),
+        requests: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        uncached: 0,
+        requestMs: 0,
+        timedOutput: 0,
+      };
+      models.set(key, model);
+    }
+    addTurn(model, t, costAdder(t).add);
+    model.requests += t.requests;
+    model.cacheRead += t.cacheReadTokens;
+    model.cacheWrite += t.cacheCreationTokens;
+    model.uncached += t.inputTokens;
+    model.requestMs += t.totalDurationMs;
+    if (t.totalDurationMs > 0) model.timedOutput += t.outputTokens;
+    const listed = isListed(t) ? 1 : 0;
+    model.ids.set(id, (model.ids.get(id) ?? 0) + listed);
+    const effort = t.effort?.toLowerCase();
+    if (effort) {
+      model.efforts.set(effort, (model.efforts.get(effort) ?? 0) + listed);
+    }
+  }
+  return [...models.values()];
+}
+
+/** What the ids of one model have in common: the name that the list shows for
+ *  each, in one case and with its parts set apart one way. A gateway can report
+ *  as "Claude Fable 5.2" what Anthropic reports as "claude-fable-5-2", and a
+ *  provider puts a namespace of its own before the name. */
+function modelKey(id: string): string {
+  return fmtModel(id)
+    .toLowerCase()
+    .replace(/[\s.]+/g, "-");
 }
 
 /** Several stretches of time as one. */

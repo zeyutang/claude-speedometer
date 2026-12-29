@@ -16,7 +16,7 @@ The pictures show sample data.
 
 <img src="tooltip.png" alt="The overlay above the speedometer, with the latest interaction's speed, model, tokens, timing, and cost" width="440">
 
-![The stats tab, with the latest speed, cost totals, a heat map of the past year, each workspace's costs, and the interactions of one by the hour and as a list](panel.png)
+![The stats tab, with the latest speed, cost totals, a ranking of the models used, a heat map of the past year, each workspace's costs, and the interactions of one by the hour and as a list](panel.png)
 
 ## Setup
 
@@ -54,6 +54,10 @@ If you already export Claude Code's telemetry to a collector of your own, these 
   Hover it for the breakdown, which a wide enough tab also shows in columns.
 - **Session** is the session's id, which `claude --resume` takes.
   A narrower tab shows only its start, with all of it on hover.
+- **Models** ranks the models you used, at first by what they cost this month.
+  Click another column to rank by it, and a button beside the heading for another period, up to the past year.
+  Cache Hit is how much of the input was read from the cache.
+  A model whose names differ only in capitals, spaces, or dots counts once, as when a gateway calls it `Claude Fable 5.2` and Anthropic `claude-fable-5-2`.
 - **Activity** shades each day of the past year by how many interactions ended on it, whichever model or provider they ran on.
   The buttons beside it switch to input tokens, output tokens, or cost, both here and in the hourly map of a workspace.
   A stronger orange means more, compared with your other days, and hovering a day shows all of these.
@@ -114,7 +118,7 @@ To count another machine's usage with this one's, put a copy of its `~/.claude-s
   studio/                               # a copy of the studio's
 ```
 
-Its usage is then in the cost totals, the heat map, and the workspaces, and the stats tab says up to when.
+Its usage is then in the cost totals, the models, the heat map, and the workspaces, and the stats tab says up to when.
 Hover a total to see each machine's part of it, and a workspace to see which machine it is on.
 A folder with the same path on both machines is one workspace.
 

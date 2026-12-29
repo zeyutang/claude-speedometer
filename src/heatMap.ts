@@ -12,7 +12,7 @@ import {
   fmtInt,
   fmtIntCompact,
 } from "./format";
-import { escapeHtml, tip } from "./html";
+import { escapeHtml, picker, tip } from "./html";
 import { KeptHistory } from "./retention";
 
 // The sizes of both maps, in px. A square answers to the pointer along with the
@@ -104,11 +104,11 @@ export function isMeasure(value: unknown): value is Measure {
 
 /** Buttons that pick what the shades of both maps go by. */
 export function measurePicker(picked: Measure): string {
-  const buttons = MEASURE_KEYS.map((measure) => {
+  const options = MEASURE_KEYS.map((measure) => {
     const { name, about } = MEASURES[measure];
-    return `<button type="button" aria-pressed="${measure === picked}" data-measure="${measure}"${tip(about)}>${name}</button>`;
+    return [measure, name, about] as const;
   });
-  return `<span class="measures" role="group" aria-label="Shade the heat maps by">${buttons.join("")}</span>`;
+  return picker("measure", "Shade the heat maps by", options, picked);
 }
 
 /** The past year by the day, with what the shades stand for apart, for the
@@ -150,6 +150,15 @@ export const COST_ONLY = "Cost only (before 1.9.5)";
 export const COST_ONLY_REASON =
   "Versions of the speedometer before 1.9.5 dropped interactions after 7 days " +
   "and kept only what they cost.";
+
+/** What such a cost's row in a table of `parts` says on hover. */
+export function costOnlyTitle(parts: string): string {
+  return (
+    `Cost of interactions that are not in the history, so that their ${parts} ` +
+    `are not known. ${COST_ONLY_REASON} Now it keeps them for as long as ` +
+    `Claude Code keeps its transcripts.`
+  );
+}
 
 /** The weeks by the hour, each under its dates, with what they show and what the
  *  shades stand for apart, for the heading. Hours from before the history at
@@ -414,7 +423,7 @@ function rangeOf(
 // black or white of a high contrast theme the faintest would hardly show, so there
 // they start stronger, and go on past the orange towards the color of the text.
 const ORANGE = "#d97757";
-const orange = (percent: number, over: string): string =>
+export const orange = (percent: number, over: string): string =>
   `color-mix(in oklab, ${ORANGE} ${percent}%, var(--vscode-${over}))`;
 const SHADES = [44, 62, 81, 100].map((p) => orange(p, "editor-background"));
 const HIGH_CONTRAST_SHADES = [

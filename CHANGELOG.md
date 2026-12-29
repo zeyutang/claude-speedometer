@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The stats tab now ranks the models you used, by their cost, interactions, tokens, cache hit rate, or speed, over today, this week, this month, last month, or the past year.
+  Click a column to rank by it, and the tab opens on the ranking you picked last.
+  In a wide tab, cache reads, cache writes, and uncached input have columns of their own too.
+
 ## 1.9.7
 
 - The Activity heat map can now show input tokens, output tokens, or cost in place of interactions, and the hourly heat map of a workspace follows.

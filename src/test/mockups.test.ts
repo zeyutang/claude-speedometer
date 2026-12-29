@@ -18,6 +18,8 @@ test("the README's pictures show the sample as the extension draws it", async ()
   assert.equal(html.match(/<tr [^>]*data-workspace=/g)?.length, PROJECT_COUNT);
   assert.match(html, /Interactions in <span>web-app<\/span>/);
   assert.match(html, /interactions in the past year/);
+  // Enough models in one month for a ranking to show something.
+  assert.equal(html.match(/<td class="model"/g)?.length, 6);
   assert.match(html, /Local \(PST\)/);
   assert.match(html, /History kept for 365 days, per Claude Code/);
   assert.match(html, /class="hours"/);

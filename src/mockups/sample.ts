@@ -79,6 +79,22 @@ const PROJECTS: Record<
   },
 };
 
+// What a project ran on before it moved to its model, and how many days ago it
+// did, so that the models of one month are not those of another.
+const BEFORE: Record<string, { model: string; until: number }> = {
+  "claude-opus-5-6": { model: "claude-opus-5-5", until: 19 },
+  "claude-sonnet-5-6": { model: "claude-sonnet-5-5", until: 13 },
+};
+
+// The fewest ms that each of them took for a token.
+const PACE: Record<string, number> = {
+  "claude-opus-5-6": 13,
+  "claude-opus-5-5": 15,
+  "claude-sonnet-5-6": 10,
+  "claude-sonnet-5-5": 11,
+  "glm-5.3": 9,
+};
+
 // How many interactions a day of that year had at most, by day of the week from
 // Sunday, and the weeks off, in days ago, when it had none.
 const MOST = [4, 13, 17, 15, 18, 12, 3];
@@ -112,9 +128,13 @@ export const openFolder = (home: string): string => folderOf(home, "web-app");
 
 // USD per million of each kind of token, for the cost Claude Code reports: input,
 // output, cache reads, and cache writes that are kept for an hour.
+const OPUS = [4, 20, 0.2, 8];
+const SONNET = [2, 10, 0.1, 4];
 const CLAUDE_RATES: Record<string, number[]> = {
-  "claude-opus-5-6": [4, 20, 0.2, 8],
-  "claude-sonnet-5-6": [2, 10, 0.1, 4],
+  "claude-opus-5-6": OPUS,
+  "claude-opus-5-5": OPUS,
+  "claude-sonnet-5-6": SONNET,
+  "claude-sonnet-5-5": SONNET,
   "claude-haiku-5-5": [0.1, 0.5, 0.01, 0.2],
 };
 
@@ -208,15 +228,20 @@ function requestsOf(interaction: string[]): Request[] {
   });
 }
 
-/** The interactions of the year before the latest ones, each as those are given.
- *  They follow from fixed numbers, so that every drawing has the same. */
-function earlier(): string[][] {
-  let state = 11;
-  /** The next of a fixed run of numbers from 0 up to `below`. */
-  const next = (below: number): number => {
+/** A fixed run of numbers, each from 0 up to the `below` it is asked for with. */
+function numbers(seed: number): (below: number) => number {
+  let state = seed;
+  return (below) => {
     state = (state * 1_103_515_245 + 12_345) % 2 ** 31;
     return (state / 2 ** 31) * below;
   };
+}
+
+/** The interactions of the year before the latest ones, each as those are given.
+ *  They follow from fixed numbers, so that every drawing has the same. */
+function earlier(): string[][] {
+  const next = numbers(11);
+  const nextName = numbers(5);
   const latestDay = new Date(LATEST[LATEST.length - 1][0]).setHours(0, 0, 0, 0);
   const out: string[][] = [];
   for (let ago = YEAR_DAYS; ago > 0; ago--) {
@@ -234,19 +259,27 @@ function earlier(): string[][] {
     const bursts = [9, 13, 17].map((hour) => hour + Math.floor(next(3)));
     for (let left = Math.floor(next(MOST[day.getDay()])); left > 0; left--) {
       const project = shares[Math.floor(next(shares.length))];
-      const { model, effort } = PROJECTS[project];
+      const { model: latest, effort } = PROJECTS[project];
+      const before = BEFORE[latest];
+      const model = before && ago > before.until ? before.model : latest;
       const burst = bursts[Math.floor(next(bursts.length))];
       day.setHours(burst, 0, Math.floor(next(100 * 60)));
       const requests = 1 + Math.floor(next(24));
       const output = requests * (300 + Math.floor(next(600)));
       const context = 30_000 + Math.floor(next(90_000));
+      // What each request adds to the prompt is written to Claude's cache, where
+      // the models before took more of it, and not to the other provider's.
+      const added = model === latest ? 1_500 : 2_600;
+      const [uncached, written] = CLAUDE_RATES[model]
+        ? [requests * 2, 20_000 + requests * added]
+        : [requests * 9_000, 0];
       const figures = [
         requests,
-        requests * 2,
+        uncached,
         output,
         requests * context,
-        20_000 + requests * 1_500,
-        Math.floor(output * (12 + next(4))),
+        written,
+        Math.floor(output * (PACE[model] + next(4))),
       ];
       out.push([
         day.toISOString(),
@@ -255,6 +288,18 @@ function earlier(): string[][] {
         effort,
         ...figures.map(String),
       ]);
+      // Some start a session, which Haiku then names.
+      if (nextName(1) < 0.24) {
+        const tokens = [900 + nextName(700), 14 + nextName(16)].map(Math.floor);
+        const ms = Math.floor(600 + nextName(500));
+        out.push([
+          new Date(day.getTime() + 1_000).toISOString(),
+          project,
+          "claude-haiku-5-5",
+          "-",
+          ...[1, ...tokens, 0, 0, ms].map(String),
+        ]);
+      }
       day.setHours(0, 0, 0, 0);
     }
   }

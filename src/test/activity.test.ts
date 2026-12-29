@@ -1,6 +1,7 @@
-// The past year that the stats tab draws its heat map and its workspaces from:
-// which interactions each day and each workspace has, wherever they are kept,
-// how many tokens they used, and what they cost against the totals.
+// The past year that the stats tab draws its heat map, its workspaces and its
+// models from: which interactions each day, each workspace and each model has,
+// wherever they are kept, how many tokens they used, and what they cost against
+// the totals.
 
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as assert from "node:assert/strict";
@@ -24,7 +25,7 @@ import {
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "speedometer-activity-"));
 process.env.HOME = HOME;
 after(() => fs.rmSync(HOME, { recursive: true, force: true }));
-const { activityOf, sumOf, weeksByHour, workspaceNames } =
+const { activityOf, modelsOf, sumOf, weeksByHour, workspaceNames } =
   require("../activity") as typeof import("../activity");
 type Activity = import("../activity").Activity;
 type ActivityCell = import("../activity").ActivityCell;
@@ -370,6 +371,109 @@ test("the workspaces add up to the totals", () => {
   for (const sum of sums) assert.ok(Math.abs(sum - all) < 1e-9);
   assert.ok(turns.some((t) => isUnpriced(t, bankedCost(t))));
   assert.ok(workspaces.every((w) => w.costs.year.lowerBound));
+});
+
+test("the models add up to the totals", () => {
+  const models = ["claude-opus-5-6", "claude-sonnet-5-6", "glm-5.3", undefined];
+  const turns = busy(360).map((t, i) => ({ ...t, model: models[i % 4] }));
+  write(turns.slice(400), { filed: turns.slice(0, 400) });
+  const store = new SpeedStore();
+  const activity = drawn(store);
+  const totals = store.getCostWindows(nowMs, "local");
+  for (const key of ["today", "week", "month", "lastMonth"] as const) {
+    const { cost } = sumOf(modelsOf(activity.turns, key, nowMs));
+    assert.ok(Math.abs(cost.usd - totals[key].usd) < 1e-9, key);
+    assert.equal(cost.lowerBound, totals[key].lowerBound, key);
+  }
+  // And the year to what the days have, a model without a name among them.
+  const year = modelsOf(activity.turns, "year", nowMs);
+  assert.equal(year.length, 4);
+  const [byModel, byDay] = [sumOf(year), sumOf(activity.days)];
+  assert.ok(Math.abs(byModel.cost.usd - byDay.cost.usd) < 1e-9);
+  assert.deepEqual(
+    [byModel.count, byModel.input, byModel.output],
+    [byDay.count, byDay.input, byDay.output],
+  );
+});
+
+test("a model has what ended in the window, by local time", () => {
+  // Two at the first instant of each window and the last before it, from today
+  // back, the clocks having changed in between.
+  const ends = [
+    "2026-12-22T08:00:00Z",
+    "2026-12-22T07:59:59.999Z",
+    "2026-12-20T08:00:00Z",
+    "2026-12-20T07:59:59.999Z",
+    "2026-12-01T08:00:00Z",
+    "2026-12-01T07:59:59.999Z",
+    "2026-11-01T07:00:00Z",
+    "2026-11-01T06:59:59.999Z",
+  ];
+  const turns = ends.map((iso, i) => turn(iso, { model: "abcdefgh"[i] }));
+  const had = (window: Parameters<typeof modelsOf>[1]): string =>
+    modelsOf(turns, window, nowMs)
+      .map((m) => m.key)
+      .join("");
+  assert.equal(had("today"), "a");
+  assert.equal(had("week"), "abc");
+  assert.equal(had("month"), "abcde");
+  assert.equal(had("lastMonth"), "fg");
+  assert.equal(had("year"), "abcdefgh");
+});
+
+test("a model is one whatever the names it is reported under have between them", () => {
+  const at = "2026-12-22T20:00:00Z";
+  const model = "claude-fable-5-2";
+  const turns = [
+    turn(at, {
+      model,
+      effort: "max",
+      requests: 3,
+      inputTokens: 1,
+      cacheReadTokens: 20,
+      cacheCreationTokens: 300,
+      outputTokens: 4_000,
+      totalDurationMs: 2_000,
+    }),
+    turn(at, { model, effort: "Max" }),
+    turn(at, { ...priced(2), model: "Claude Fable 5.2", effort: "high" }),
+    // Not an interaction, but no less that model's.
+    turn(at, { model: "vendor/claude-fable-5.2", outputTokens: 0 }),
+    // Checks, of which no request time is known, and so no speed.
+    turn(at, {
+      model,
+      autoModeChecks: { keys: ["c"], unpriced: 0 },
+      outputTokens: 50,
+      totalDurationMs: 0,
+    }),
+    turn(at, { model: "claude-fable-5-1" }),
+    turn(at, { model: "claude-fable-5-2[1m]" }),
+  ];
+  const models = modelsOf(turns, "today", nowMs);
+  assert.deepEqual(
+    models.map((m) => m.key),
+    [model, "claude-fable-5-1", "claude-fable-5-2[1m]"],
+  );
+  const { ids, efforts, ...rest } = models[0];
+  assert.deepEqual(Object.fromEntries(ids), {
+    [model]: 3,
+    "Claude Fable 5.2": 1,
+    "vendor/claude-fable-5.2": 0,
+  });
+  assert.deepEqual(Object.fromEntries(efforts), { max: 2, high: 1 });
+  assert.deepEqual(rest, {
+    key: model,
+    count: 4,
+    input: 325,
+    output: 4_052,
+    cost: { usd: 6, lowerBound: false, approximate: false },
+    requests: 7,
+    cacheRead: 20,
+    cacheWrite: 300,
+    uncached: 5,
+    requestMs: 5_000,
+    timedOutput: 4_002,
+  });
 });
 
 test("the cost of interactions no longer kept is told apart", () => {
