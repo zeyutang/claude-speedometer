@@ -110,11 +110,12 @@ const folderOf = (home: string, project: string): string =>
 /** The folder open in the window, which is one project's. */
 export const openFolder = (home: string): string => folderOf(home, "web-app");
 
-// USD per million of each kind of token, for the cost Claude Code reports.
+// USD per million of each kind of token, for the cost Claude Code reports: input,
+// output, cache reads, and cache writes that are kept for an hour.
 const CLAUDE_RATES: Record<string, number[]> = {
-  "claude-opus-5-6": [5, 25, 0.5, 10],
-  "claude-sonnet-5-6": [3, 15, 0.3, 6],
-  "claude-haiku-5-5": [1, 5, 0.1, 2],
+  "claude-opus-5-6": [4, 20, 0.2, 8],
+  "claude-sonnet-5-6": [2, 10, 0.1, 4],
+  "claude-haiku-5-5": [0.1, 0.5, 0.01, 0.2],
 };
 
 /** The record that has the extension price the one project on another
