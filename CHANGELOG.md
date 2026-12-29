@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.9
 
 - The stats tab now goes by one timezone at a time: yours, or UTC once you pick it at the top right.
   The cost totals, the models, both heat maps, the workspaces, and every time shown follow it, and so does the overlay.
