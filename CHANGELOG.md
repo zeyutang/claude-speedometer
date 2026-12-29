@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.8
 
 - The stats tab now ranks the models you used, by their cost, interactions, tokens, cache hit rate, or speed, over today, this week, this month, last month, or the past year.
   Click a column to rank by it, and the tab opens on the ranking you picked last.
